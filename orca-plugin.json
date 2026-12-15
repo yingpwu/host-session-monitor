@@ -4,16 +4,35 @@
   "name": "主机会话监控",
   "version": "0.2.2",
   "description": "在 Orca 底部状态栏按主机显示进行中的会话数；点开后列出会话标题，点标题直接跳到那个会话。",
+  "repository": "https://github.com/yingpwu/host-session-monitor",
   "author": {
-    "name": "orca维护"
+    "name": "yingpwu",
+    "url": "https://github.com/yingpwu"
   },
-  "license": "MIT",
   "engines": {
     "orca": ">=1.4.300"
   },
   "execution": "trusted-worker",
-  "pluginApi": 1,
-  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ],
   "contributes": {
     "panels": [
       {
@@ -220,24 +239,7 @@
       }
     ]
   },
-  "capabilities": [
-    {
-      "kind": "workspace:read"
-    },
-    {
-      "kind": "workspace:write"
-    },
-    {
-      "kind": "agent:read"
-    },
-    {
-      "kind": "storage:own"
-    },
-    {
-      "kind": "settings:own"
-    },
-    {
-      "kind": "notifications:show"
-    }
-  ]
+  "license": "MIT",
+  "pluginApi": 1,
+  "main": "src/worker.ts"
 }

@@ -70,3 +70,17 @@ orca plugin shot local.host-session-monitor --status-bar
 ```
 
 `npx tsc -p .` 需要联网装 `typescript` 与 `@types/node`（worker 用了 `node:child_process` / `node:fs` / `node:path`），本机没装，所以类型检查没跑；运行时和测试都不依赖它。
+## 安装到别的机器
+
+仓库：https://github.com/yingpwu/host-session-monitor（每条主机的 Orca 各自装一份）
+
+```sh
+# 从仓库装（装成 <仓库owner>.host-session-monitor），首次会打印指纹，带 --approve 再跑一次
+orca plugin install git@github.com:yingpwu/host-session-monitor.git
+orca plugin install git@github.com:yingpwu/host-session-monitor.git --approve <指纹>
+
+# 或者从本地文件夹装（装成 local.host-session-monitor），开发时用这个
+orca plugin install /path/to/host-session-monitor --approve <指纹>
+```
+
+装完在 `设置 → 插件` 里确认是 running；状态栏右下角会多出 `进行中: N` 和每台主机一格。
