@@ -1,0 +1,172 @@
+{
+  "manifestVersion": 2,
+  "id": "host-session-monitor",
+  "name": "主机会话监控",
+  "version": "0.1.0",
+  "description": "在 Orca 底部状态栏按主机显示进行中的会话数；点开后列出会话标题，点标题直接跳到那个会话。",
+  "author": {
+    "name": "orca维护"
+  },
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "host-session-monitor",
+        "title": "主机会话",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "total",
+        "text": "会话 —",
+        "icon": "activity",
+        "alignment": "left",
+        "tooltip": "各主机进行中的会话",
+        "command": "sessions.open"
+      },
+      {
+        "id": "host-1",
+        "alignment": "left",
+        "command": "sessions.open.host1"
+      },
+      {
+        "id": "host-2",
+        "alignment": "left",
+        "command": "sessions.open.host2"
+      },
+      {
+        "id": "host-3",
+        "alignment": "left",
+        "command": "sessions.open.host3"
+      },
+      {
+        "id": "host-4",
+        "alignment": "left",
+        "command": "sessions.open.host4"
+      },
+      {
+        "id": "host-5",
+        "alignment": "left",
+        "command": "sessions.open.host5"
+      },
+      {
+        "id": "host-6",
+        "alignment": "left",
+        "command": "sessions.open.host6"
+      },
+      {
+        "id": "host-7",
+        "alignment": "left",
+        "command": "sessions.open.host7"
+      }
+    ],
+    "commands": [
+      {
+        "id": "sessions.open",
+        "title": "主机会话：打开进行中会话列表",
+        "when": "global"
+      },
+      {
+        "id": "sessions.open.host1",
+        "title": "主机会话：查看第 1 个主机的会话",
+        "when": "global"
+      },
+      {
+        "id": "sessions.open.host2",
+        "title": "主机会话：查看第 2 个主机的会话",
+        "when": "global"
+      },
+      {
+        "id": "sessions.open.host3",
+        "title": "主机会话：查看第 3 个主机的会话",
+        "when": "global"
+      },
+      {
+        "id": "sessions.open.host4",
+        "title": "主机会话：查看第 4 个主机的会话",
+        "when": "global"
+      },
+      {
+        "id": "sessions.open.host5",
+        "title": "主机会话：查看第 5 个主机的会话",
+        "when": "global"
+      },
+      {
+        "id": "sessions.open.host6",
+        "title": "主机会话：查看第 6 个主机的会话",
+        "when": "global"
+      },
+      {
+        "id": "sessions.open.host7",
+        "title": "主机会话：查看第 7 个主机的会话",
+        "when": "global"
+      },
+      {
+        "id": "sessions.refresh",
+        "title": "主机会话：立即刷新",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "intervalSeconds",
+        "title": "刷新间隔（秒）",
+        "type": "number",
+        "default": 5,
+        "minimum": 2,
+        "maximum": 120,
+        "description": "隔多久重新统计一次进行中的会话。会话状态一变也会立刻刷新。"
+      },
+      {
+        "key": "hostAliases",
+        "title": "主机别名",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "ssh-1795065428504-5ldgbt=debian12",
+        "description": "每行一个「主机 ID=显示名」。状态栏和列表里用它代替默认的主机名；留空时本机显示「本机」，配对过的远程环境显示环境名。"
+      },
+      {
+        "key": "pluginKey",
+        "title": "插件标识（一般留空）",
+        "type": "string",
+        "default": "",
+        "description": "点状态栏时用它打开本插件的面板。留空时自动识别，识别不出按 local.host-session-monitor 处理。"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

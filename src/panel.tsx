@@ -1,0 +1,225 @@
+// 右侧栏面板：按主机列出进行中的会话，点标题直接跳过去。
+// 无构建步骤：Orca 加载时把类型剥掉、把 JSX 编译掉。
+import {
+  atom,
+  Badge,
+  Button,
+  EmptyState,
+  Heading,
+  IconButton,
+  List,
+  ListItem,
+  plugin,
+  read,
+  RelativeTime,
+  Row,
+  Separator,
+  set,
+  Skeleton,
+  Stack,
+  Text,
+  type PanelContext
+} from 'orca'
+import type { AgentState, SessionRow, Snapshot } from './protocol'
+
+/** worker 最近一次统计；null 表示还没拿到。 */
+const snapshot = atom<Snapshot | null>(null)
+/** 从状态栏某台主机点进来时的筛选；空串 = 全部。 */
+const focusHost = atom('')
+/** 正在跳转的那一行。 */
+const busyKey = atom<string | null>(null)
+/** 出错时的提示。 */
+const errorText = atom<string | null>(null)
+/** 不是错误、但值得说一句的提示。 */
+const noticeText = atom<string | null>(null)
+
+const STATE_LABEL: Record<AgentState, string> = {
+  working: '在跑',
+  blocked: '等你处理',
+  waiting: '等确认',
+  done: '已结束'
+}
+
+function stateTone(state: AgentState): 'accent' | 'warning' | 'success' | 'neutral' {
+  if (state === 'working') return 'accent'
+  if (state === 'blocked' || state === 'waiting') return 'warning'
+  return 'neutral'
+}
+
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function refresh(): Promise<void> {
+  set(errorText, null)
+  try {
+    const answer = await plugin.request('sessions.refresh')
+    set(snapshot, answer.snapshot)
+    set(focusHost, answer.focusHost || '')
+  } catch (error) {
+    set(errorText, `刷新失败：${reason(error)}`)
+  }
+}
+
+async function jump(row: SessionRow): Promise<void> {
+  set(busyKey, row.key)
+  set(errorText, null)
+  set(noticeText, null)
+  try {
+    const result = await plugin.request('session.focus', {
+      terminalId: row.terminalId,
+      workspaceId: row.workspaceId
+    })
+    if (!result.focused) set(errorText, '没跳过去：这个会话可能已经关掉了，或者窗口不在工作区页面。')
+    // 聊天型会话在 Orca 里不是终端，插件接口只到工作区一级，这里说清楚，免得以为点错了。
+    else if (result.via === 'workspace') set(noticeText, '聊天会话只能定位到它所在的工作区，已经切过去了。')
+  } catch (error) {
+    set(errorText, `跳转失败：${reason(error)}`)
+  } finally {
+    set(busyKey, null)
+  }
+}
+
+/** 打开面板时跑一次；订阅到 ctx.subscriptions 的东西随面板关闭一起结束。 */
+export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(
+    plugin.on('sessions.changed', (payload) => {
+      set(snapshot, payload.snapshot)
+      set(focusHost, payload.focusHost || '')
+    })
+  )
+  void plugin
+    .request('sessions.snapshot')
+    .then((answer) => {
+      set(snapshot, answer.snapshot)
+      set(focusHost, answer.focusHost || '')
+    })
+    .catch((error) => set(errorText, `取数据失败：${reason(error)}`))
+}
+
+export default function Panel() {
+  const current = read(snapshot)
+  const focus = read(focusHost)
+  const busy = read(busyKey)
+  const error = read(errorText)
+  const notice = read(noticeText)
+
+  if (!current) {
+    return (
+      <Stack gap="md">
+        <Heading level={2}>主机会话</Heading>
+        {error ? (
+          <Text tone="danger" size="xs">
+            {error}
+          </Text>
+        ) : null}
+        <Skeleton shape="text" lines={4} label="正在统计会话" />
+      </Stack>
+    )
+  }
+
+  const groups = focus ? current.groups.filter((group) => group.hostId === focus) : current.groups
+  const shown = groups.reduce((sum, group) => sum + group.sessions.length, 0)
+
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <Row gap="xs" align="center">
+          <Heading level={2}>主机会话</Heading>
+          <Badge tone={current.total > 0 ? 'accent' : 'neutral'}>{current.total} 进行中</Badge>
+          {current.attention > 0 ? <Badge tone="warning">{current.attention} 等人</Badge> : null}
+        </Row>
+        <IconButton icon="refresh" label="刷新" tooltip="重新统计" onPress={() => void refresh()} />
+      </Row>
+
+      {current.groups.length > 0 ? (
+        <Row gap="xs" wrap align="center">
+          <Button variant={focus ? 'ghost' : 'solid'} size="xs" onPress={() => set(focusHost, '')}>
+            全部 {current.total}
+          </Button>
+          {current.groups.map((group) => (
+            <Button
+              key={group.hostId}
+              size="xs"
+              variant={focus === group.hostId ? 'solid' : 'ghost'}
+              tone={group.attention > 0 ? 'warning' : 'neutral'}
+              tooltip={`只看 ${group.label}`}
+              onPress={() => set(focusHost, focus === group.hostId ? '' : group.hostId)}
+            >
+              {group.label} {group.sessions.length}
+            </Button>
+          ))}
+        </Row>
+      ) : null}
+
+      {error ? (
+        <Text tone="danger" size="xs">
+          {error}
+        </Text>
+      ) : null}
+      {notice ? (
+        <Text muted size="xs">
+          {notice}
+        </Text>
+      ) : null}
+
+      {shown === 0 ? (
+        <EmptyState
+          icon="check"
+          title="没有进行中的会话"
+          description={
+            focus ? '这台主机现在没有在跑的会话，切到「全部」看看别的主机。' : '会话开始或结束时，状态栏的数字会跟着变。'
+          }
+        />
+      ) : null}
+
+      {groups.map((group) => (
+        <Stack key={group.hostId} gap="xs">
+          <Row justify="between" align="center">
+            <Text weight="semibold" size="sm">
+              {group.label}
+            </Text>
+            <Text muted size="xs">
+              {group.sessions.length} 个
+            </Text>
+          </Row>
+          <List>
+            {group.sessions.map((row) => (
+              <ListItem
+                key={row.key}
+                icon="agent"
+                title={row.title}
+                current={busy === row.key}
+                onPress={() => void jump(row)}
+              >
+                <Row gap="xs" align="center" wrap>
+                  <Badge tone={stateTone(row.state)}>{STATE_LABEL[row.state]}</Badge>
+                  <Text muted size="xs" truncate>
+                    {row.workspaceName}
+                    {row.agent ? ` · ${row.agent}` : ''}
+                    {row.branch ? ` · ${row.branch}` : ''}
+                  </Text>
+                  <Text muted size="xs">
+                    已跑 <RelativeTime at={row.stateStartedAt} format="duration" muted />
+                  </Text>
+                  {busy === row.key ? <Text size="xs">跳转中…</Text> : null}
+                </Row>
+              </ListItem>
+            ))}
+          </List>
+          <Separator />
+        </Stack>
+      ))}
+
+      {current.truncated ? (
+        <Text muted size="xs">
+          工作区太多，Orca 只返回了一部分，统计可能不全。
+        </Text>
+      ) : null}
+
+      <Text muted size="xs">
+        更新于 <RelativeTime at={current.at} /> · 会话状态一变就会自动刷新
+      </Text>
+    </Stack>
+  )
+}
