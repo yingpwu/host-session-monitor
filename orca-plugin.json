@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "host-session-monitor",
   "name": "主机会话监控",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "在 Orca 底部状态栏按主机显示进行中的会话数；点开后列出会话标题，点标题直接跳到那个会话。",
   "author": {
     "name": "orca维护"
@@ -29,43 +29,43 @@
         "id": "total",
         "text": "会话 —",
         "icon": "activity",
-        "alignment": "left",
+        "alignment": "right",
         "tooltip": "各主机进行中的会话",
         "command": "sessions.open"
       },
       {
         "id": "host-1",
-        "alignment": "left",
+        "alignment": "right",
         "command": "sessions.open.host1"
       },
       {
         "id": "host-2",
-        "alignment": "left",
+        "alignment": "right",
         "command": "sessions.open.host2"
       },
       {
         "id": "host-3",
-        "alignment": "left",
+        "alignment": "right",
         "command": "sessions.open.host3"
       },
       {
         "id": "host-4",
-        "alignment": "left",
+        "alignment": "right",
         "command": "sessions.open.host4"
       },
       {
         "id": "host-5",
-        "alignment": "left",
+        "alignment": "right",
         "command": "sessions.open.host5"
       },
       {
         "id": "host-6",
-        "alignment": "left",
+        "alignment": "right",
         "command": "sessions.open.host6"
       },
       {
         "id": "host-7",
-        "alignment": "left",
+        "alignment": "right",
         "command": "sessions.open.host7"
       }
     ],
@@ -122,6 +122,69 @@
       }
     ],
     "settings": [
+      {
+        "key": "toneRunning",
+        "title": "有会话在跑时的颜色",
+        "description": "状态栏文字用哪一档颜色表示「有会话正在跑」。Orca 只提供主题里的五档色，不支持任意色值。",
+        "type": "string",
+        "enum": [
+          "accent",
+          "success",
+          "warning",
+          "danger",
+          "neutral"
+        ],
+        "enumLabels": [
+          "主题强调色",
+          "绿色",
+          "橙色",
+          "红色",
+          "灰色"
+        ],
+        "default": "accent"
+      },
+      {
+        "key": "toneAttention",
+        "title": "会话等人处理时的颜色",
+        "description": "有会话在等你回话或批准时用的颜色，优先于「在跑」的颜色。",
+        "type": "string",
+        "enum": [
+          "accent",
+          "success",
+          "warning",
+          "danger",
+          "neutral"
+        ],
+        "enumLabels": [
+          "主题强调色",
+          "绿色",
+          "橙色",
+          "红色",
+          "灰色"
+        ],
+        "default": "warning"
+      },
+      {
+        "key": "toneIdle",
+        "title": "没有会话时的颜色",
+        "description": "全部空闲时状态栏文字的颜色。",
+        "type": "string",
+        "enum": [
+          "accent",
+          "success",
+          "warning",
+          "danger",
+          "neutral"
+        ],
+        "enumLabels": [
+          "主题强调色",
+          "绿色",
+          "橙色",
+          "红色",
+          "灰色"
+        ],
+        "default": "neutral"
+      },
       {
         "key": "intervalSeconds",
         "title": "刷新间隔（秒）",

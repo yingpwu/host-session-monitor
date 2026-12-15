@@ -1,7 +1,15 @@
 // 用 Orca 传给 worker 的那个 orca 对象跑 activate(orca)，下面垫一个 mock 宿主。
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { buildSnapshot, hostLabel, locateCli, parseAliases } from './worker'
+import {
+  buildSnapshot,
+  buildStatusItems,
+  buildTooltip,
+  formatElapsed,
+  hostLabel,
+  locateCli,
+  parseAliases
+} from './worker'
 
 const workspaces = [
   {
@@ -154,9 +162,9 @@ test('状态栏按时报到总数，点会话能聚焦终端', async () => {
     .callsOf('statusBar.update')
     .map((params) => params as { id: string; text?: string; visible?: boolean })
   const total = updates.find((update) => update.id === 'total')
-  assert.equal(total?.text, '进行中 2')
+  assert.equal(total?.text, '进行中: 2')
   const firstHost = updates.find((update) => update.id === 'host-1')
-  assert.equal(firstHost?.text, '本机 2')
+  assert.equal(firstHost?.text, '本机: 2')
   // 没占到槽位的主机项要藏起来。
   assert.equal(updates.find((update) => update.id === 'host-2')?.visible, false)
 
@@ -170,4 +178,80 @@ test('状态栏按时报到总数，点会话能聚焦终端', async () => {
 
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
+})
+function sampleSnapshot() {
+  return buildSnapshot({
+    workspaces: [
+      ...workspaces,
+      {
+        id: 'remote-1',
+        kind: 'worktree' as const,
+        name: '任务队列',
+        path: '/home/dev/tasks',
+        branch: 'feature/queue',
+        hostId: 'runtime:abc',
+        status: { state: 'working', unread: false, terminalCount: 2, lastActivityAt: 1 }
+      }
+    ],
+    agentsByWorkspace: new Map([
+      ['local-1', agents],
+      [
+        'remote-1',
+        [
+          {
+            terminalId: 'term-z',
+            title: '远程会话',
+            agent: 'kimi',
+            state: 'working' as const,
+            stateStartedAt: 4_000,
+            sessionId: 'sess-z',
+            task: null
+          }
+        ]
+      ]
+    ]),
+    aliases: new Map(),
+    environmentNames: new Map([['abc', '10.10.11.101']]),
+    truncated: false,
+    now: 10_000
+  })
+}
+
+test('状态栏用「主机名: 数量」，并按三档颜色取色', () => {
+  const snapshot = sampleSnapshot()
+  const items = buildStatusItems(snapshot, { running: 'success', attention: 'danger', idle: 'neutral' })
+  assert.deepEqual(
+    items.slice(0, 3).map((item) => [item.id, item.text]),
+    [
+      ['total', '进行中: 3'],
+      ['host-1', '本机: 2'],
+      ['host-2', '10.10.11.101: 1']
+    ]
+  )
+  // 有人等人处理时，总数项用第二档颜色；主机项跟着自己的会话状态走。
+  assert.equal(items[0].tone, 'danger')
+  assert.equal(items[1].tone, 'danger')
+  assert.equal(items[2].tone, 'success')
+})
+
+test('悬浮提示按主机分组列出会话标题与状态', () => {
+  const snapshot = sampleSnapshot()
+  const all = buildTooltip(snapshot)
+  const lines = all.split('\n')
+  assert.equal(lines[0], '进行中 3 个（1 个等人处理）')
+  assert.ok(lines.includes('本机: 2'), '要带上主机名和数量')
+  assert.ok(lines.some((line) => line.includes('orca维护 · 在跑 不到 1 分钟')), '要带标题、状态与时长')
+  assert.ok(lines.some((line) => line.includes('远程会话 · 在跑')))
+  assert.equal(lines.at(-1), '点击打开会话列表')
+
+  const onlyRemote = buildTooltip(snapshot, 'runtime:abc')
+  assert.equal(onlyRemote.split('\n')[0], '10.10.11.101: 1 个进行中')
+  assert.ok(!onlyRemote.includes('orca维护'), '单主机的提示不该串到别的主机')
+})
+
+test('formatElapsed 按分钟取整，超过一小时给小时加分钟', () => {
+  assert.equal(formatElapsed(59_000), '不到 1 分钟')
+  assert.equal(formatElapsed(5 * 60_000), '5 分钟')
+  assert.equal(formatElapsed(2 * 3_600_000 + 7 * 60_000), '2 小时 7 分')
+  assert.equal(formatElapsed(3_600_000), '1 小时')
 })

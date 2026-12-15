@@ -249,6 +249,109 @@ function runCli(args: string[], timeoutMs = 15000): Promise<string> {
 
 type SlotBindings = (string | null)[]
 
+export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+
+/** 状态栏三档颜色：有人在跑、有人等人处理、空闲。 */
+export type Tones = { running: Tone; attention: Tone; idle: Tone }
+
+export const DEFAULT_TONES: Tones = { running: 'accent', attention: 'warning', idle: 'neutral' }
+
+const TONES: Tone[] = ['neutral', 'accent', 'success', 'warning', 'danger']
+
+export function parseTone(value: unknown, fallback: Tone): Tone {
+  return typeof value === 'string' && (TONES as string[]).includes(value) ? (value as Tone) : fallback
+}
+
+const STATE_TEXT: Record<AgentState, string> = {
+  working: '在跑',
+  blocked: '等人处理',
+  waiting: '等确认',
+  done: '已结束'
+}
+
+/** 会话跑了多久，按分钟取整，好让悬浮窗里的数字一分钟变一次。 */
+export function formatElapsed(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000)
+  if (minutes < 1) return '不到 1 分钟'
+  if (minutes < 60) return `${minutes} 分钟`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest > 0 ? `${hours} 小时 ${rest} 分` : `${hours} 小时`
+}
+
+export function sessionLine(row: SessionRow, now: number): string {
+  return `${row.title} · ${STATE_TEXT[row.state]} ${formatElapsed(now - row.stateStartedAt)}`
+}
+
+/** 鼠标悬停时那几行：先按主机点名，再逐条列正在跑的会话。 */
+export function buildTooltip(snapshot: Snapshot, onlyHostId: string | null = null, limit = 12): string {
+  const groups = onlyHostId
+    ? snapshot.groups.filter((group) => group.hostId === onlyHostId)
+    : snapshot.groups
+  const count = groups.reduce((sum, group) => sum + group.sessions.length, 0)
+  if (count === 0) return onlyHostId ? '这台主机当前没有进行中的会话' : '当前没有进行中的会话'
+
+  const lines: string[] = []
+  if (onlyHostId) {
+    lines.push(`${groups[0].label}: ${count} 个进行中`)
+  } else {
+    const attention = groups.reduce((sum, group) => sum + group.attention, 0)
+    lines.push(`进行中 ${count} 个${attention > 0 ? `（${attention} 个等人处理）` : ''}`)
+  }
+
+  let shown = 0
+  for (const group of groups) {
+    if (!onlyHostId) lines.push(`${group.label}: ${group.sessions.length}`)
+    for (const row of group.sessions) {
+      if (shown >= limit) continue
+      lines.push(`  · ${sessionLine(row, snapshot.at)}`)
+      shown += 1
+    }
+  }
+  const rest = count - shown
+  if (rest > 0) lines.push(`  …另外 ${rest} 个没列出`)
+  lines.push('点击打开会话列表')
+  return lines.join('\n')
+}
+
+export type StatusItem = {
+  id: string
+  text?: string
+  tone?: Tone
+  tooltip?: string
+  visible?: boolean
+}
+
+/** 状态栏要显示的条目：一个总数 + 每台主机一个 `名字: 数量`。 */
+export function buildStatusItems(snapshot: Snapshot, tones: Tones): StatusItem[] {
+  const items: StatusItem[] = [
+    {
+      id: 'total',
+      text: `进行中: ${snapshot.total}`,
+      tone: snapshot.attention > 0 ? tones.attention : snapshot.total > 0 ? tones.running : tones.idle,
+      tooltip: buildTooltip(snapshot),
+      visible: true
+    }
+  ]
+
+  for (let index = 0; index < HOST_SLOTS; index += 1) {
+    const group: HostGroup | undefined = snapshot.groups[index]
+    if (!group) {
+      items.push({ id: HOST_ITEM_IDS[index], text: '', visible: false })
+      continue
+    }
+    items.push({
+      id: HOST_ITEM_IDS[index],
+      text: `${group.label}: ${group.sessions.length}`,
+      tone: group.attention > 0 ? tones.attention : group.working > 0 ? tones.running : tones.idle,
+      tooltip: buildTooltip(snapshot, group.hostId),
+      visible: true
+    })
+  }
+
+  return items
+}
+
 function createRuntime(orca: OrcaWorkerApi) {
   let snapshot: Snapshot | null = null
   let focusHost = ''
@@ -263,6 +366,7 @@ function createRuntime(orca: OrcaWorkerApi) {
   let again = false
   let debounce: ReturnType<typeof setTimeout> | null = null
   let aliases = new Map<string, string>()
+  let tones: Tones = { ...DEFAULT_TONES }
   /** 下一轮要问的工作区：有会话的，加上事件刚点过名的。 */
   let hot = new Set<string>()
   /** 事件点过名、下一轮必须再问一次的工作区。 */
@@ -279,6 +383,11 @@ function createRuntime(orca: OrcaWorkerApi) {
       const seconds = Number(values.intervalSeconds)
       intervalSeconds = Number.isFinite(seconds) ? Math.min(120, Math.max(2, seconds)) : 5
       aliases = parseAliases(values.hostAliases)
+      tones = {
+        running: parseTone(values.toneRunning, DEFAULT_TONES.running),
+        attention: parseTone(values.toneAttention, DEFAULT_TONES.attention),
+        idle: parseTone(values.toneIdle, DEFAULT_TONES.idle)
+      }
       const configured = values.pluginKey
       if (typeof configured === 'string' && configured.trim()) pluginKey = configured.trim()
     } catch (error) {
@@ -340,54 +449,24 @@ function createRuntime(orca: OrcaWorkerApi) {
 
   async function applyStatusBar(next: Snapshot): Promise<void> {
     const slots: SlotBindings = new Array(HOST_SLOTS).fill(null)
-    const visible = next.groups.slice(0, HOST_SLOTS)
-    visible.forEach((group, index) => {
+    next.groups.slice(0, HOST_SLOTS).forEach((group, index) => {
       slots[index] = group.hostId
     })
     slotHosts = slots
 
-    const fingerprint = JSON.stringify([
-      next.total,
-      next.attention,
-      visible.map((group) => [group.hostId, group.label, group.sessions.length, group.working, group.attention])
-    ])
+    // 文案、颜色、悬浮窗一起算指纹：只有真的会变样才发更新。
+    const items = buildStatusItems(next, tones)
+    const fingerprint = JSON.stringify(items)
     if (fingerprint === lastStatus) return
     lastStatus = fingerprint
 
-    const summary = next.groups.map((group) => `${group.label} ${group.sessions.length}`).join(' · ')
-    const tone = next.attention > 0 ? 'warning' : next.total > 0 ? 'accent' : 'neutral'
-    await safeUpdate({
-      id: 'total',
-      text: next.total > 0 ? `进行中 ${next.total}` : '进行中 0',
-      tone,
-      tooltip: next.total > 0 ? `${summary}　·　点击查看会话列表` : '当前没有进行中的会话',
-      visible: true
-    })
-
-    for (let index = 0; index < HOST_SLOTS; index += 1) {
-      const group = visible[index]
-      if (!group) {
-        await safeUpdate({ id: HOST_ITEM_IDS[index], text: '', visible: false })
-        continue
-      }
-      const detail =
-        group.attention > 0
-          ? `${group.label}：${group.sessions.length} 个进行中（${group.working} 在跑，${group.attention} 等人处理）`
-          : `${group.label}：${group.sessions.length} 个进行中`
-      await safeUpdate({
-        id: HOST_ITEM_IDS[index],
-        text: `${group.label} ${group.sessions.length}`,
-        tone: group.attention > 0 ? 'warning' : 'neutral',
-        tooltip: `${detail}　·　点击查看这一台的会话`,
-        visible: true
-      })
-    }
+    for (const item of items) await safeUpdate(item)
   }
 
   async function safeUpdate(item: {
     id: string
     text?: string
-    tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+    tone?: Tone
     tooltip?: string
     visible?: boolean
   }): Promise<void> {
@@ -547,9 +626,12 @@ function createRuntime(orca: OrcaWorkerApi) {
   })
 
   orca.settings.onDidChange(({ key }) => {
-    if (key === 'intervalSeconds' || key === 'hostAliases' || key === 'pluginKey') {
+    if (key === 'intervalSeconds' || key === 'hostAliases' || key === 'pluginKey' || key.startsWith('tone')) {
       void loadSettings().then(schedule)
-      if (key === 'hostAliases') void refresh('别名变化')
+      if (key === 'hostAliases' || key.startsWith('tone')) {
+        lastStatus = ''
+        void refresh('显示设置变化')
+      }
     }
   })
 

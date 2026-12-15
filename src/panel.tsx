@@ -135,7 +135,7 @@ export default function Panel() {
       {current.groups.length > 0 ? (
         <Row gap="xs" wrap align="center">
           <Button variant={focus ? 'ghost' : 'solid'} size="xs" onPress={() => set(focusHost, '')}>
-            全部 {current.total}
+            全部: {current.total}
           </Button>
           {current.groups.map((group) => (
             <Button
@@ -146,7 +146,7 @@ export default function Panel() {
               tooltip={`只看 ${group.label}`}
               onPress={() => set(focusHost, focus === group.hostId ? '' : group.hostId)}
             >
-              {group.label} {group.sessions.length}
+              {group.label}: {group.sessions.length}
             </Button>
           ))}
         </Row>
