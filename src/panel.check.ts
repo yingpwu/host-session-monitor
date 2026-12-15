@@ -23,10 +23,11 @@ const workspaces = [
   }
 ]
 
+const now = Date.now()
 const busy = [
-  { terminalId: 'term-a', title: 'orca维护', agent: 'doubao', state: 'working', stateStartedAt: 1_000, sessionId: 's1', task: null },
-  { terminalId: 'term-b', title: '回归测试', agent: 'claude', state: 'blocked', stateStartedAt: 2_000, sessionId: 's2', task: null },
-  { terminalId: 'term-c', title: '写完的会话', agent: 'codex', state: 'done', stateStartedAt: 3_000, sessionId: 's3', task: null }
+  { terminalId: 'term-a', title: 'orca维护', agent: 'doubao', state: 'working', stateStartedAt: now - 12 * 60_000, sessionId: 's1', task: null },
+  { terminalId: 'term-b', title: '回归测试', agent: 'claude', state: 'blocked', stateStartedAt: now - 3 * 60_000, sessionId: 's2', task: null },
+  { terminalId: 'term-c', title: '写完的会话', agent: 'codex', state: 'done', stateStartedAt: now - 40 * 60_000, sessionId: 's3', task: null }
 ]
 
 export default defineCheck({

@@ -102,6 +102,8 @@ type BuildInput = {
   aliases: Map<string, string>
   environmentNames: Map<string, string>
   truncated: boolean
+  /** 这台 Orca 连着的主机（哪怕当前没有会话，也要在状态栏占一格）。 */
+  knownHostIds?: string[]
   now: number
 }
 
@@ -150,6 +152,17 @@ export function buildSnapshot(input: BuildInput): Snapshot {
     }
   }
 
+  for (const hostId of input.knownHostIds ?? []) {
+    if (byHost.has(hostId)) continue
+    byHost.set(hostId, {
+      hostId,
+      label: hostLabel(hostId, input.aliases, input.environmentNames),
+      sessions: [],
+      working: 0,
+      attention: 0
+    })
+  }
+
   for (const group of byHost.values()) {
     group.sessions.sort((a, b) => {
       const order = STATE_ORDER[a.state] - STATE_ORDER[b.state]
@@ -158,7 +171,7 @@ export function buildSnapshot(input: BuildInput): Snapshot {
     })
   }
 
-  // 本机永远排第一，其余按会话数从多到少，数量相同按名字。
+  // 本机永远排第一，其余按会话数从多到少，数量相同按名字；零会话的主机排最后但不会被丢掉。
   const groups = [...byHost.values()].sort((a, b) => {
     if (a.hostId === 'local') return -1
     if (b.hostId === 'local') return 1
@@ -437,11 +450,18 @@ function createRuntime(orca: OrcaWorkerApi) {
       environmentReadAt = Date.now()
     }
 
+    const knownHostIds = [
+      'local',
+      ...[...environmentNames.keys()].map((id) => `runtime:${id}`),
+      ...workspaces.map((workspace) => workspace.hostId).filter((hostId): hostId is string => Boolean(hostId))
+    ]
+
     return buildSnapshot({
       workspaces,
       agentsByWorkspace,
       aliases,
       environmentNames,
+      knownHostIds,
       truncated: Boolean(listed.truncated),
       now: Date.now()
     })

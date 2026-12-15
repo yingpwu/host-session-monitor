@@ -1,4 +1,7 @@
 // 用 Orca 传给 worker 的那个 orca 对象跑 activate(orca)，下面垫一个 mock 宿主。
+// 环境清单指向一个不存在的目录，免得测试读到这台机器真正连着的主机。
+process.env.ORCA_USER_DATA_PATH = '/tmp/host-session-monitor-test/no-orca-data'
+
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
 import {
@@ -254,4 +257,37 @@ test('formatElapsed 按分钟取整，超过一小时给小时加分钟', () => 
   assert.equal(formatElapsed(5 * 60_000), '5 分钟')
   assert.equal(formatElapsed(2 * 3_600_000 + 7 * 60_000), '2 小时 7 分')
   assert.equal(formatElapsed(3_600_000), '1 小时')
+})
+
+test('连着的主机就算没有会话也要占一格：名称: 0', () => {
+  const snapshot = buildSnapshot({
+    workspaces,
+    agentsByWorkspace: new Map([['local-1', agents]]),
+    aliases: new Map(),
+    environmentNames: new Map([['abc', '10.10.11.101']]),
+    knownHostIds: ['local', 'runtime:abc', 'runtime:def'],
+    truncated: false,
+    now: 10_000
+  })
+
+  assert.deepEqual(
+    snapshot.groups.map((group) => [group.label, group.sessions.length]),
+    [
+      ['本机', 2],
+      ['10.10.11.101', 0],
+      ['def', 0]
+    ]
+  )
+  const items = buildStatusItems(snapshot, { running: 'success', attention: 'warning', idle: 'neutral' })
+  assert.deepEqual(
+    items.slice(0, 4).map((item) => [item.id, item.text, item.visible, item.tone]),
+    [
+      ['total', '进行中: 2', true, 'warning'],
+      ['host-1', '本机: 2', true, 'warning'],
+      ['host-2', '10.10.11.101: 0', true, 'neutral'],
+      ['host-3', 'def: 0', true, 'neutral']
+    ]
+  )
+  const hover = buildTooltip(snapshot)
+  assert.ok(hover.includes('10.10.11.101: 0'), '没会话的主机也要出现在悬停清单里')
 })

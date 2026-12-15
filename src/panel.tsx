@@ -173,43 +173,45 @@ export default function Panel() {
         />
       ) : null}
 
-      {groups.map((group) => (
-        <Stack key={group.hostId} gap="xs">
-          <Row justify="between" align="center">
-            <Text weight="semibold" size="sm">
-              {group.label}
-            </Text>
-            <Text muted size="xs">
-              {group.sessions.length} 个
-            </Text>
-          </Row>
-          <List>
-            {group.sessions.map((row) => (
-              <ListItem
-                key={row.key}
-                icon="agent"
-                title={row.title}
-                current={busy === row.key}
-                onPress={() => void jump(row)}
-              >
-                <Row gap="xs" align="center" wrap>
-                  <Badge tone={stateTone(row.state)}>{STATE_LABEL[row.state]}</Badge>
-                  <Text muted size="xs" truncate>
-                    {row.workspaceName}
-                    {row.agent ? ` · ${row.agent}` : ''}
-                    {row.branch ? ` · ${row.branch}` : ''}
-                  </Text>
-                  <Text muted size="xs">
-                    已跑 <RelativeTime at={row.stateStartedAt} format="duration" muted />
-                  </Text>
-                  {busy === row.key ? <Text size="xs">跳转中…</Text> : null}
-                </Row>
-              </ListItem>
-            ))}
-          </List>
-          <Separator />
-        </Stack>
-      ))}
+      {groups
+        .filter((group) => group.sessions.length > 0)
+        .map((group) => (
+          <Stack key={group.hostId} gap="xs">
+            <Row justify="between" align="center">
+              <Text weight="semibold" size="sm">
+                {group.label}
+              </Text>
+              <Text muted size="xs">
+                {group.sessions.length} 个
+              </Text>
+            </Row>
+            <List>
+              {group.sessions.map((row) => (
+                <ListItem
+                  key={row.key}
+                  icon="agent"
+                  title={row.title}
+                  current={busy === row.key}
+                  onPress={() => void jump(row)}
+                >
+                  <Row gap="xs" align="center" wrap>
+                    <Badge tone={stateTone(row.state)}>{STATE_LABEL[row.state]}</Badge>
+                    <Text muted size="xs" truncate>
+                      {row.workspaceName}
+                      {row.agent ? ` · ${row.agent}` : ''}
+                      {row.branch ? ` · ${row.branch}` : ''}
+                    </Text>
+                    <Text muted size="xs">
+                      已跑 <RelativeTime at={row.stateStartedAt} format="duration" muted />
+                    </Text>
+                    {busy === row.key ? <Text size="xs">跳转中…</Text> : null}
+                  </Row>
+                </ListItem>
+              ))}
+            </List>
+            <Separator />
+          </Stack>
+        ))}
 
       {current.truncated ? (
         <Text muted size="xs">
