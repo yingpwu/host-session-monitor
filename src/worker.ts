@@ -254,7 +254,7 @@ export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 /** 状态栏三档颜色：有人在跑、有人等人处理、空闲。 */
 export type Tones = { running: Tone; attention: Tone; idle: Tone }
 
-export const DEFAULT_TONES: Tones = { running: 'accent', attention: 'warning', idle: 'neutral' }
+export const DEFAULT_TONES: Tones = { running: 'success', attention: 'warning', idle: 'neutral' }
 
 const TONES: Tone[] = ['neutral', 'accent', 'success', 'warning', 'danger']
 

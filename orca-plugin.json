@@ -125,7 +125,7 @@
       {
         "key": "toneRunning",
         "title": "有会话在跑时的颜色",
-        "description": "状态栏文字用哪一档颜色表示「有会话正在跑」。Orca 只提供主题里的五档色，不支持任意色值。",
+        "description": "有会话正在跑时，状态栏文字用哪一档颜色。Orca 只提供主题里的五档色，不支持任意色值。",
         "type": "string",
         "enum": [
           "accent",
@@ -135,13 +135,13 @@
           "neutral"
         ],
         "enumLabels": [
-          "主题强调色",
+          "亮白（主题强调）",
           "绿色",
           "橙色",
           "红色",
           "灰色"
         ],
-        "default": "accent"
+        "default": "success"
       },
       {
         "key": "toneAttention",
@@ -156,7 +156,7 @@
           "neutral"
         ],
         "enumLabels": [
-          "主题强调色",
+          "亮白（主题强调）",
           "绿色",
           "橙色",
           "红色",
@@ -177,7 +177,7 @@
           "neutral"
         ],
         "enumLabels": [
-          "主题强调色",
+          "亮白（主题强调）",
           "绿色",
           "橙色",
           "红色",
