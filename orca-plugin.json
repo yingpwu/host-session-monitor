@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "host-session-monitor",
   "name": "主机会话监控",
-  "version": "0.3.0",
-  "description": "在 Orca 底部状态栏按主机显示进行中的会话数，覆盖本机与所有已连接的远程 Orca；点开后列出会话标题，点标题直接跳过去。",
+  "version": "0.4.0",
+  "description": "在 Orca 底部状态栏按主机显示会话数（括号里是在跑的），覆盖本机与所有已配对的远程 Orca；点开后列出每台机器上的会话，点标题直接跳过去。",
   "repository": "https://github.com/yingpwu/host-session-monitor",
   "author": {
     "name": "yingpwu",

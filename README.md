@@ -1,15 +1,17 @@
 # 主机会话监控（Orca 插件）
 
-底部状态栏**右侧**按主机显示**进行中**的会话数；鼠标停上去会浮出正在运行的会话清单；点状态栏或右侧栏的「主机会话」，列表按主机会列出会话标题；点标题就跳到那个会话。
+底部状态栏**右侧**按主机显示**会话数**（括号里是其中在跑的）；鼠标停上去浮出进行中的会话清单；点状态栏或右侧栏的「主机会话」，列表按主机列出**这台机器上真正有的全部会话**；点标题就跳到那个会话。
+
+「会话」= Orca 自己 `agent list` 报出来的条目（聊天窗、终端里的 agent 都算），包括已经跑完但还留在 Orca 里的。数字对的是 Orca 里真有的东西，不是"猜一个可能在跑的数量"。
 
 ## 长什么样
 
-- 状态栏右侧：`进行中: 3`，后面跟着**每一台连着的主机**一小块 `本机: 2`、`10.10.10.33: 0`、`10.10.11.101: 0`（最多 7 台，多的主机只出现在汇总项的悬停提示里）。位置是 Orca 的默认右对齐，也就是系统托盘图标左侧那一串。
-- 主机清单 = 本机 + 这台 Orca 连着的每一台远程 Orca（由 Orca 自己报出来）。**没有会话的主机也占一格，显示 `名称: 0` 并转灰**，这样一眼能看出哪几台连上了、哪台在干活；某台连不上时写 `名称: 连不上`，数字保留上一轮。
+- 状态栏右侧：`会话 56 (1 进行中)`，后面跟着**每一台连着的主机**一小块 `本机: 33 (1 进行中)`、`10.10.10.33: 16`、`10.10.11.101: 7`（最多 7 台，多的主机只出现在汇总项的悬停提示里）。位置是 Orca 的默认右对齐，也就是系统托盘图标左侧那一串。
+- 主机清单 = 本机 + 这台 Orca 连着的每一台远程 Orca（由 `host list` 报出来）。**没有会话的主机也占一格，显示 `名称: 0` 并转灰**，这样一眼能看出哪几台连上了、哪台在干活；某台连不上时写 `名称: 连不上`，数字保留上一轮。
 - 鼠标停在汇总项上：浮出全部正在运行的会话（按主机分组，每行 `标题 · 状态 · 多久没动`）；停在某一台主机上只浮出这一台的。
 - 颜色随状态走，默认：绿色 = 有会话在跑，橙色 = 有会话在「等你处理 / 等确认」，灰色 = 空闲；三档都能在设置里改（见下）。
 - 点汇总项打开列表；点某台主机的那一块，打开列表并只看这一台。
-- 列表里按主机分组，每一行是 `标题` + 状态徽章 + `工作区 · agent · 多久没动`；点一行就跳过去。
+- 列表里按主机分组，每一行是 `标题` + 状态徽章 + `工作区 · agent · 多久没动`；点一行就跳过去。进行中的排最前，已结束的按最后动过的时间往下排；顶部有「只看进行中」把跑完的收起来。
 
 ## 悬停浮窗的边界
 
@@ -20,16 +22,21 @@
 只用 Orca 自己的接口，不读它的配置文件、不猜：
 
 ```sh
-orca agent list --json                      # 本机：本机的会话 + 这台 Orca 还连着哪些主机
-orca agent list --environment <远程> --json  # 每台连着的远程 Orca 各跑一次
+orca host list --json                        # 这台 Orca 认得哪些机器，每台带现成选择器
+orca agent list --json                       # 本机的会话
+orca agent list --environment <名字> --json   # 每台已配对的远程 Orca 各跑一次
 ```
 
-`agent list` 是 Orca 的 CLI（`<Orca>/resources/app.asar.unpacked/out/cli/index.js`，用 Orca 自己的可执行文件跑），列的是 Orca 里的会话：聊天面板和终端里的 agent 都算，带状态、标题、所在工作区、会话 id。
-本机那一次的 `hostScope.omittedHostIds` / `omittedHostSelectors` 就是「还连着哪些主机、各自用哪个 `--environment` 值」，所以主机清单也是 Orca 自己给的，配对环境名从 `environment list` 读。
+- `host list` 给出 `kind: local / ssh / environment` 三类机器：本机、SSH 主机、已配对的远程 Orca。插件只问本机 + `environment`（SSH 主机只是终端跑在哪儿，会话仍记在这台 Orca 名下，会出现在本机那一段里）。
+- `agent list` 列的是 Orca 里的会话：聊天面板和终端里的 agent 都算，带 `state / title / workspace / worktreeId / orcaSessionId / updatedAt`。加 `--environment` 才看得到别的机器——CLI 的 `--help` 明写「Agents on other hosts are not listed here」。
+- 主机显示名优先用 `host list` 里的 `name`（就是配对时起的名字），其次 `environment list`，再次别名设置。
 
-`state` 不是 `done` 的都算进行中（`working` 在跑，`blocked` / `waiting` 等人）。`agent.status.changed` 事件一到就立刻重算，平时按设置里的间隔兜底刷新（默认 5 秒，四条命令并行，一次约 0.5 秒）。
+`state` 不是 `done` 的都算进行中（`working` 在跑，`blocked` / `waiting` 等人）。`agent.status.changed` 事件一到就立刻重算，平时按设置里的间隔兜底刷新（默认 5 秒，每台一条命令并行跑，一次约 0.5 秒）。
 
-之前用宿主 API 的 `agents.list` 是错的：它只看**本机**、只认 worktree 工作区，folder 工作区（Windows 上基本都是）直接报错，所以 Windows 连本机都显示 0、远程永远是 0。
+两件事都踩过坑，别再走回头路：
+
+- 宿主 API 的 `agents.list` 只看**本机**、只认 worktree 工作区，folder 工作区（Windows 上基本都是）直接报错——0.2.x 就是这样，Windows 连本机都是 0、远程永远 0。
+- 光数 `state !== 'done'` 也不够：Windows 上一堆聊天跑完就是 `done`，全按"进行中"数会显示 0，看着像"没显示本机的会话"。所以状态栏给总数、括号里给进行中，面板里全都列。
 
 ## 点标题跳到会话
 
@@ -83,7 +90,7 @@ orca plugin shot local.host-session-monitor --status-bar
 
 ## 换版本时注意
 
-0.2.x 只看得见本机的 worktree 工作区；0.3.0 改成 `agent list` 之后才覆盖远程主机、folder 工作区和聊天会话。装到别的机器时权限、命令、状态栏项都没变，但代码变了，指纹会变，要重新 `--approve`。
+0.2.x 只看得见本机的 worktree 工作区；0.3.0 换成 `agent list` 覆盖了远程主机、folder 工作区和聊天会话；0.4.0 改成「全量会话 + 进行中标注」，主机清单改用 `host list`。装到别的机器时权限、命令、状态栏项都没变，但代码变了，指纹会变，要重新 `--approve`。
 
 `npx tsc -p .` 需要联网装 `typescript` 与 `@types/node`（worker 用了 `node:child_process` / `node:fs` / `node:path`），本机没装，所以类型检查没跑；运行时和测试都不依赖它。
 ## 安装到别的机器
@@ -99,4 +106,4 @@ orca plugin install git@github.com:yingpwu/host-session-monitor.git --approve <�
 orca plugin install /path/to/host-session-monitor --approve <指纹>
 ```
 
-装完在 `设置 → 插件` 里确认是 running；状态栏右下角会多出 `进行中: N` 和每台主机一格。
+装完在 `设置 → 插件` 里确认是 running；状态栏右下角会多出 `会话 N (M 进行中)` 和每台主机一格。

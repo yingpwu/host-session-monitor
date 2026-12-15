@@ -6,6 +6,7 @@ import type { Snapshot } from './protocol'
 const snapshot: Snapshot = {
   at: 10_000,
   total: 3,
+  active: 3,
   attention: 1,
   partial: false,
   groups: [
@@ -100,11 +101,11 @@ test('按主机列出会话，点标题就跳过去', async () => {
   mounted.unmount()
 })
 
-test('没有进行中的会话时给空状态', async () => {
-  const empty: Snapshot = { at: 10_000, total: 0, attention: 0, partial: false, groups: [] }
+test('一台会话都没有时给空状态', async () => {
+  const empty: Snapshot = { at: 10_000, total: 0, active: 0, attention: 0, partial: false, groups: [] }
   const mounted = await mount(panel, { host: host(empty) })
   await mounted.settled()
-  assert.ok(mounted.find({ text: /没有进行中的会话/ }), '应给空状态')
+  assert.ok(mounted.find({ text: /还没有会话/ }), '应给空状态')
   assert.equal(mounted.findAll({ type: 'ListItem' }).length, 0)
   assert.deepEqual(mounted.refusals, [])
   mounted.unmount()

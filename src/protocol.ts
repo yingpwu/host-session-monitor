@@ -4,7 +4,7 @@ export {}
 /** Orca 给 agent 的四种状态。done 表示这个会话当前没有在跑。 */
 export type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
 
-/** 列表里的一行：一个进行中的会话，来源是 Orca 自己的 `agent list`。 */
+/** 列表里的一行：一个会话（在跑或已结束），来源是 Orca 自己的 `agent list`。 */
 export type SessionRow = {
   /** 面板内唯一键：hostId + 会话 id。 */
   key: string
@@ -23,12 +23,13 @@ export type SessionRow = {
   updatedAt: number
 }
 
-/** 一台主机下所有进行中的会话。 */
+/** 一台主机上的全部会话。 */
 export type HostGroup = {
   hostId: string
   label: string
   /** 这台主机这一轮问到了没有；连不上时保留 0，并在面板里标出来。 */
   online: boolean
+  /** 这台主机上的所有会话，进行中的排在前面。 */
   sessions: SessionRow[]
   /** 真正在跑的（working）。 */
   working: number
@@ -39,8 +40,10 @@ export type HostGroup = {
 export type Snapshot = {
   at: number
   groups: HostGroup[]
-  /** 进行中的会话总数（含等人处理的）。 */
+  /** 会话总数，含已经跑完但还留在 Orca 里的。 */
   total: number
+  /** 进行中的会话数（working + blocked + waiting）。 */
+  active: number
   attention: number
   /** 有主机这一轮没问成，数字可能偏小。 */
   partial: boolean

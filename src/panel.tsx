@@ -1,4 +1,4 @@
-// 右侧栏面板：按主机列出进行中的会话，点标题直接跳过去。
+// 右侧栏面板：按主机列出全部会话（进行中的排前面），点标题直接跳过去。
 // 无构建步骤：Orca 加载时把类型剥掉、把 JSX 编译掉。
 import {
   atom,
@@ -30,6 +30,8 @@ const focusHost = atom('')
 const busyKey = atom<string | null>(null)
 /** 出错时的提示。 */
 const errorText = atom<string | null>(null)
+/** 只看进行中的（已结束的收起来）。 */
+const onlyActive = atom(false)
 /** 不是错误、但值得说一句的提示。 */
 const noticeText = atom<string | null>(null)
 
@@ -102,6 +104,7 @@ export default function Panel() {
   const current = read(snapshot)
   const focus = read(focusHost)
   const busy = read(busyKey)
+  const activeOnly = read(onlyActive)
   const error = read(errorText)
   const notice = read(noticeText)
 
@@ -119,8 +122,13 @@ export default function Panel() {
     )
   }
 
-  const groups = focus ? current.groups.filter((group) => group.hostId === focus) : current.groups
+  const scoped = focus ? current.groups.filter((group) => group.hostId === focus) : current.groups
+  const groups = activeOnly
+    ? scoped.map((group) => ({ ...group, sessions: group.sessions.filter((row) => row.state !== 'done') }))
+    : scoped
   const shown = groups.reduce((sum, group) => sum + group.sessions.length, 0)
+  const activeShown = groups.reduce((sum, group) => sum + group.working + group.attention, 0)
+  const hidden = activeOnly ? scoped.reduce((sum, group) => sum + group.sessions.length, 0) - activeShown : 0
   const offline = current.groups.filter((group) => !group.online)
 
   return (
@@ -128,7 +136,8 @@ export default function Panel() {
       <Row justify="between" align="center">
         <Row gap="xs" align="center">
           <Heading level={2}>主机会话</Heading>
-          <Badge tone={current.total > 0 ? 'accent' : 'neutral'}>{current.total} 进行中</Badge>
+          <Badge tone="neutral">{current.total} 个会话</Badge>
+          <Badge tone={current.active > 0 ? 'accent' : 'neutral'}>{current.active} 进行中</Badge>
           {current.attention > 0 ? <Badge tone="warning">{current.attention} 等人</Badge> : null}
         </Row>
         <IconButton icon="refresh" label="刷新" tooltip="重新统计" onPress={() => void refresh()} />
@@ -138,6 +147,14 @@ export default function Panel() {
         <Row gap="xs" wrap align="center">
           <Button variant={focus ? 'ghost' : 'solid'} size="xs" onPress={() => set(focusHost, '')}>
             全部: {current.total}
+          </Button>
+          <Button
+            variant={activeOnly ? 'solid' : 'ghost'}
+            size="xs"
+            tooltip="把已经跑完的会话收起来"
+            onPress={() => set(onlyActive, !activeOnly)}
+          >
+            只看进行中
           </Button>
           {current.groups.map((group) => (
             <Button
@@ -168,9 +185,11 @@ export default function Panel() {
       {shown === 0 ? (
         <EmptyState
           icon="check"
-          title="没有进行中的会话"
+          title="这台 Orca 上还没有会话"
           description={
-            focus ? '这台主机现在没有在跑的会话，切到「全部」看看别的主机。' : '会话开始或结束时，状态栏的数字会跟着变。'
+            focus
+              ? '这台主机上没有会话，切到「全部」看看别的主机。'
+              : '在 Orca 里开一个聊天或终端 agent，这里马上就会出现。'
           }
         />
       ) : null}
@@ -184,7 +203,9 @@ export default function Panel() {
                 {group.label}
               </Text>
               <Text muted size="xs">
-                {group.online ? `${group.sessions.length} 个` : '连不上'}
+                {group.online
+                  ? `${group.sessions.length} 个${group.working + group.attention > 0 ? ` · ${group.working + group.attention} 进行中` : ''}`
+                  : '连不上'}
               </Text>
             </Row>
             <List>
@@ -220,8 +241,20 @@ export default function Panel() {
         </Text>
       ) : null}
 
+      {activeOnly && hidden > 0 ? (
+        <Text muted size="xs">
+          收起了 {hidden} 个已经跑完的会话。
+        </Text>
+      ) : null}
+
+      {!activeOnly && activeShown === 0 && shown > 0 ? (
+        <Text muted size="xs">
+          现在没有进行中的会话，列出来的是已经跑完的。
+        </Text>
+      ) : null}
+
       <Text muted size="xs">
-        更新于 <RelativeTime at={current.at} /> · 数据来自 Orca 自己的会话列表
+        更新于 <RelativeTime at={current.at} /> · 会话由 Orca 自己的 host list / agent list 提供
       </Text>
     </Stack>
   )

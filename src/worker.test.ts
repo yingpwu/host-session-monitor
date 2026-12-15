@@ -8,6 +8,7 @@ import {
   buildTooltip,
   formatElapsed,
   hostLabel,
+  hostsFromList,
   locateCli,
   parseAliases,
   parseHostScope,
@@ -78,6 +79,29 @@ function fakeCli(options: { fail?: string } = {}) {
     calls.push(args)
     const selectorAt = args.indexOf('--environment')
     const selector = selectorAt >= 0 ? args[selectorAt + 1] : null
+    if (args[0] === 'host') {
+      return JSON.stringify({
+        ok: true,
+        result: {
+          hosts: [
+            { kind: 'local', name: 'this machine', id: 'local', selector: '--host local', machineName: 'dev', platform: 'linux' },
+            { kind: 'ssh', name: 'debian12', id: 'ssh-1795065428504-5ldgbt', selector: '--host ssh:ssh-1795065428504-5ldgbt', connected: false },
+            {
+              kind: 'environment',
+              name: '10.10.11.101',
+              id: '303796c1-33a2-4301-ad47-3f64e8fdde1b',
+              selector: '--environment 10.10.11.101'
+            },
+            {
+              kind: 'environment',
+              name: '10.10.11.102',
+              id: '4d3f7e57-1472-4e85-b4f1-b3e90254055c',
+              selector: '--environment 10.10.11.102'
+            }
+          ]
+        }
+      })
+    }
     if (args[0] === 'environment') {
       return JSON.stringify({
         ok: true,
@@ -143,7 +167,7 @@ function hostOptions() {
   }
 }
 
-test('buildSnapshot 只算进行中的会话，按主机分组，本机排第一', () => {
+test('buildSnapshot 按主机分组列出全部会话，本机排第一', () => {
   const snapshot = buildSnapshot({
     hosts: [
       { hostId: 'local', selector: null, agents: localAgents, online: true },
@@ -158,19 +182,20 @@ test('buildSnapshot 只算进行中的会话，按主机分组，本机排第一
   assert.deepEqual(
     snapshot.groups.map((group) => [group.hostId, group.label, group.sessions.length]),
     [
-      ['local', '本机', 2],
+      ['local', '本机', 3],
       [REMOTE_A, '10.10.11.101', 1],
       [REMOTE_B, '10.10.11.102', 0]
     ]
   )
-  // done 的不算；blocked 算进行中并计入「等人」。
-  assert.equal(snapshot.total, 3)
+  // 全部会话都列出来，但只有 working / blocked / waiting 算进行中；blocked 同时计入「等人」。
+  assert.equal(snapshot.total, 4)
+  assert.equal(snapshot.active, 3)
   assert.equal(snapshot.attention, 1)
   assert.equal(snapshot.partial, false)
-  // 等人处理的排前面。
+  // 等人 → 在跑 → 已结束，已结束的排在后面。
   assert.deepEqual(
     snapshot.groups[0].sessions.map((row) => row.title),
-    ['回归测试', 'orca维护']
+    ['回归测试', 'orca维护', '已经跑完的']
   )
 })
 
@@ -202,6 +227,21 @@ test('hostLabel 认别名、环境名、连接地址，最后才退回 id', () =
     hostLabel(REMOTE_A, parseAliases('303796c1-33a2-4301-ad47-3f64e8fdde1b=构建机'), new Map(), '10.10.11.101'),
     '构建机'
   )
+})
+
+test('hostsFromList 只留本机与已配对的远程 Orca，跳过 SSH 主机', () => {
+  const targets = hostsFromList([
+    { kind: 'local', id: 'local', selector: '--host local', machineName: 'AI9-365', platform: 'win32' },
+    { kind: 'ssh', id: 'ssh-1794468013951-6edklm', name: '10.10.10.42', connected: false },
+    { kind: 'environment', id: '303796c1-33a2-4301-ad47-3f64e8fdde1b', name: '10.10.11.101', selector: '--environment 10.10.11.101' },
+    { kind: 'environment', id: '4d3f7e57-1472-4e85-b4f1-b3e90254055c', name: '10.10.11.102' }
+  ])
+  assert.deepEqual(targets, [
+    { hostId: 'local', selector: null, name: 'AI9-365' },
+    { hostId: REMOTE_A, selector: '10.10.11.101', name: '10.10.11.101' },
+    { hostId: REMOTE_B, selector: '10.10.11.102', name: '10.10.11.102' }
+  ])
+  assert.deepEqual(hostsFromList([]), [])
 })
 
 test('parseHostScope 从本机输出里认出其它主机与各自的 --environment 值', () => {
@@ -244,7 +284,8 @@ test('worker 汇总本机与远端会话，写进状态栏', async () => {
   const worker = await mountWorker(main, { host, events: ['agent.status.changed'], commands: COMMANDS })
 
   const answer = await worker.request('sessions.snapshot')
-  assert.equal(answer.snapshot?.total, 3)
+  assert.equal(answer.snapshot?.total, 4)
+  assert.equal(answer.snapshot?.active, 3)
   // 本机 + 两台远端都要跑过 CLI。
   assert.ok(calls.some((args) => args[0] === 'agent' && !args.includes('--environment')))
   assert.ok(calls.some((args) => args.includes('10.10.11.101')))
@@ -253,9 +294,9 @@ test('worker 汇总本机与远端会话，写进状态栏', async () => {
   const updates = host
     .callsOf('statusBar.update')
     .map((params) => params as { id: string; text?: string; visible?: boolean })
-  assert.equal(updates.find((update) => update.id === 'total')?.text, '进行中: 3')
-  assert.equal(updates.find((update) => update.id === 'host-1')?.text, '本机: 2')
-  assert.equal(updates.find((update) => update.id === 'host-2')?.text, '10.10.11.101: 1')
+  assert.equal(updates.find((update) => update.id === 'total')?.text, '会话 4 (3 进行中)')
+  assert.equal(updates.find((update) => update.id === 'host-1')?.text, '本机: 3 (2 进行中)')
+  assert.equal(updates.find((update) => update.id === 'host-2')?.text, '10.10.11.101: 1 (1 进行中)')
   assert.equal(updates.find((update) => update.id === 'host-3')?.text, '10.10.11.102: 0')
   assert.equal(updates.find((update) => update.id === 'host-4')?.visible, false)
 
@@ -326,9 +367,9 @@ test('状态栏用「主机名: 数量」，并按三档颜色取色', () => {
   assert.deepEqual(
     items.slice(0, 3).map((item) => [item.id, item.text]),
     [
-      ['total', '进行中: 3'],
-      ['host-1', '本机: 2'],
-      ['host-2', '10.10.11.101: 1']
+      ['total', '会话 4 (3 进行中)'],
+      ['host-1', '本机: 3 (2 进行中)'],
+      ['host-2', '10.10.11.101: 1 (1 进行中)']
     ]
   )
   // 有人等人处理时，总数项用第二档颜色；主机项跟着自己的会话状态走。
@@ -341,14 +382,14 @@ test('悬浮提示按主机分组列出会话标题、状态与最后活动', ()
   const snapshot = sampleSnapshot()
   const all = buildTooltip(snapshot)
   const lines = all.split('\n')
-  assert.equal(lines[0], '进行中 3 个（1 个等人处理）')
-  assert.ok(lines.includes('本机: 2'), '要带上主机名和数量')
+  assert.equal(lines[0], '共 4 个会话，3 个进行中（1 个等人处理）')
+  assert.ok(lines.includes('本机: 3（2 进行中）'), '要带上主机名和数量')
   assert.ok(lines.some((line) => line.includes('orca维护 · 在跑 · 不到 1 分钟没动')), '要带标题、状态与时长')
   assert.ok(lines.some((line) => line.includes('远程会话 · 在跑')))
   assert.equal(lines.at(-1), '点击打开会话列表')
 
   const onlyRemote = buildTooltip(snapshot, REMOTE_A)
-  assert.equal(onlyRemote.split('\n')[0], '10.10.11.101: 1 个进行中')
+  assert.equal(onlyRemote.split('\n')[0], '10.10.11.101: 1 个会话，1 个进行中')
   assert.ok(!onlyRemote.includes('orca维护'), '单主机的提示不该串到别的主机')
 })
 
@@ -374,7 +415,7 @@ test('连着的主机就算没有会话也要占一格：名称: 0', () => {
   assert.deepEqual(
     snapshot.groups.map((group) => [group.label, group.sessions.length]),
     [
-      ['本机', 2],
+      ['本机', 3],
       ['10.10.11.101', 0],
       ['10.10.11.103', 0]
     ]
@@ -383,8 +424,8 @@ test('连着的主机就算没有会话也要占一格：名称: 0', () => {
   assert.deepEqual(
     items.slice(0, 4).map((item) => [item.id, item.text, item.visible, item.tone]),
     [
-      ['total', '进行中: 2', true, 'warning'],
-      ['host-1', '本机: 2', true, 'warning'],
+      ['total', '会话 3 (2 进行中)', true, 'warning'],
+      ['host-1', '本机: 3 (2 进行中)', true, 'warning'],
       ['host-2', '10.10.11.101: 0', true, 'neutral'],
       ['host-3', '10.10.11.103: 0', true, 'neutral']
     ]
@@ -414,8 +455,8 @@ test('单台主机的颜色可以自己定，优先于状态色', () => {
   assert.deepEqual(
     items.slice(0, 3).map((item) => [item.id, item.text, item.tone]),
     [
-      ['total', '进行中: 2', 'warning'],
-      ['host-1', '本机: 2', 'warning'],
+      ['total', '会话 3 (2 进行中)', 'warning'],
+      ['host-1', '本机: 3 (2 进行中)', 'warning'],
       ['host-2', '10.10.11.101: 0', 'success']
     ]
   )

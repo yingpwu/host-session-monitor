@@ -1,10 +1,12 @@
-// 插件自己的 worker：统计各主机进行中的会话、刷新状态栏、给面板供数，并处理"跳到会话"。
+// 插件自己的 worker：统计各主机的会话、刷新状态栏、给面板供数，并处理"跳到会话"。
 //
-// 数据来源只有一个：Orca 自带的 CLI `agent list --json`。
-// - 它列的是 Orca 自己的会话（聊天面板与终端里的 agent 都算），带状态、标题、所在工作区、会话 id。
-// - 不加 --environment 时只看本机，输出里的 hostScope 会点名这台 Orca 还连着哪些主机、各自用哪个
-//   --environment 值；对每台再跑一次就拿到那台机器上的会话。
-// 这样跨主机、folder 工作区、聊天会话都能覆盖（宿主 API 的 agents.list 只看本机、且只认 worktree）。
+// 数据来源全是 Orca 自带的 CLI，两条命令：
+// - `host list --json`：这台 Orca 认得哪些机器（本机、已配对的远程 Orca、SSH 主机），
+//   每台都带现成的选择器（`--environment 10.10.11.101`）。主机清单就照它来。
+// - `agent list --json [--environment <名字>]`：某台机器上的会话，聊天窗和终端 agent 都算，
+//   带状态、标题、所在工作区、会话 id；不带 --environment 就是本机。
+// 逐台问一遍，跨主机、folder 工作区、聊天会话都能覆盖（宿主 API 的 agents.list 只看本机、且只认 worktree）。
+// `host list` 万一失败，退回 `agent list` 输出里的 hostScope（它同样点名远程主机与选择器）。
 //
 // 无构建步骤：Orca 加载时直接转译本文件。保存会让 worker 重启、内存状态清空，所以只有
 // 需要跨重启保留的东西才写 orca.storage。
@@ -52,6 +54,19 @@ type CliAnswer = {
 
 type EnvironmentRow = { id: string; name: string }
 
+/** `host list --json` 里的一台机器。 */
+type CliHost = {
+  kind?: string
+  name?: string
+  id?: string
+  selector?: string
+  connected?: boolean
+  machineName?: string
+  platform?: string
+}
+
+type CliHostList = { ok?: boolean; result?: { hosts?: CliHost[] } }
+
 /** 这一轮问到的一台主机。 */
 type HostFetch = {
   hostId: string
@@ -59,6 +74,9 @@ type HostFetch = {
   agents: CliAgent[]
   online: boolean
 }
+
+/** 要去问会话的一台机器。 */
+export type HostTarget = { hostId: string; selector: string | null; name: string }
 
 // ---------------------------------------------------------------------------
 // 纯函数
@@ -143,6 +161,31 @@ export function workspaceIdOf(worktreeId: string): string {
   return `id:${worktreeId}`
 }
 
+/**
+ * `host list` 的结果 → 要去问会话的机器：本机 + 每个已配对的远程 Orca。
+ * SSH 主机不算——它们是终端跑在哪儿的机器，会话本身仍记在这台 Orca 名下。
+ */
+export function hostsFromList(rows: CliHost[]): HostTarget[] {
+  const targets: HostTarget[] = []
+  for (const row of rows) {
+    const kind = String(row.kind ?? '')
+    const id = String(row.id ?? '').trim()
+    if (kind === 'local' || id === 'local') {
+      targets.push({ hostId: 'local', selector: null, name: String(row.machineName ?? row.name ?? '本机') })
+      continue
+    }
+    if (kind !== 'environment' || !id) continue
+    const selector =
+      String(row.selector ?? '')
+        .replace(/^--environment\s+/, '')
+        .trim() ||
+      String(row.name ?? '').trim() ||
+      id
+    targets.push({ hostId: `runtime:${id}`, selector, name: String(row.name ?? '') || selector })
+  }
+  return targets
+}
+
 const STATE_ORDER: Record<AgentState, number> = { blocked: 0, waiting: 1, working: 2, done: 3 }
 
 type BuildInput = {
@@ -168,7 +211,7 @@ export function buildSnapshot(input: BuildInput): Snapshot {
     }
 
     for (const agent of host.agents) {
-      if (!isActive(agent.state)) continue
+      const state: AgentState = agent.state ?? 'done'
       const title = (agent.title || agent.workspace || '(未命名会话)').trim()
       group.sessions.push({
         key: `${host.hostId}:${agent.orcaSessionId}`,
@@ -176,16 +219,17 @@ export function buildSnapshot(input: BuildInput): Snapshot {
         title,
         agent: agent.agent ?? null,
         kind: agent.kind ?? 'chat',
-        state: agent.state,
+        state,
         workspaceId: workspaceIdOf(agent.worktreeId),
         workspaceName: agent.workspace || title,
         hostId: host.hostId,
         updatedAt: Number(agent.updatedAt) || input.now
       })
-      if (agent.state === 'working') group.working += 1
-      else group.attention += 1
+      if (state === 'working') group.working += 1
+      else if (state === 'blocked' || state === 'waiting') group.attention += 1
     }
 
+    // 要人处理的排最前，其次在跑的，已结束的按最后动过的时间往下排。
     group.sessions.sort((a, b) => {
       const order = STATE_ORDER[a.state] - STATE_ORDER[b.state]
       if (order !== 0) return order
@@ -203,9 +247,10 @@ export function buildSnapshot(input: BuildInput): Snapshot {
   })
 
   const total = groups.reduce((sum, group) => sum + group.sessions.length, 0)
+  const active = groups.reduce((sum, group) => sum + group.working + group.attention, 0)
   const attention = groups.reduce((sum, group) => sum + group.attention, 0)
 
-  return { at: input.now, groups, total, attention, partial }
+  return { at: input.now, groups, total, active, attention, partial }
 }
 
 // ---------------------------------------------------------------------------
@@ -358,39 +403,46 @@ export function sessionLine(row: SessionRow, now: number): string {
   return `${row.title} · ${STATE_TEXT[row.state]} · ${formatElapsed(now - row.updatedAt)}没动`
 }
 
-/** 鼠标悬停时那几行：先按主机点名，再逐条列正在跑的会话。 */
+/**
+ * 鼠标悬停时那几行：先给总数，再一台主机一行，最后列出正在跑的会话。
+ * 已结束的会话不往悬浮窗里塞，悬浮窗放不下，去面板看。
+ */
 export function buildTooltip(snapshot: Snapshot, onlyHostId: string | null = null, limit = 12): string {
   const groups = onlyHostId
     ? snapshot.groups.filter((group) => group.hostId === onlyHostId)
     : snapshot.groups
-  const count = groups.reduce((sum, group) => sum + group.sessions.length, 0)
-  const offline = groups.filter((group) => !group.online)
-  if (count === 0) {
-    const head = onlyHostId ? '这台主机当前没有进行中的会话' : '当前没有进行中的会话'
-    return offline.length > 0 ? `${head}\n（${offline.map((group) => group.label).join('、')} 连不上）` : head
-  }
+  const total = groups.reduce((sum, group) => sum + group.sessions.length, 0)
+  const active = groups.reduce((sum, group) => sum + group.working + group.attention, 0)
 
   const lines: string[] = []
   if (onlyHostId) {
-    lines.push(`${groups[0].label}: ${count} 个进行中`)
+    const group = groups[0]
+    if (!group) return '这台主机还没问到'
+    if (!group.online) return `${group.label} 现在连不上，数字是上一轮的`
+    lines.push(`${group.label}: ${total} 个会话，${active} 个进行中`)
   } else {
-    const attention = groups.reduce((sum, group) => sum + group.attention, 0)
-    lines.push(`进行中 ${count} 个${attention > 0 ? `（${attention} 个等人处理）` : ''}`)
+    lines.push(
+      `共 ${total} 个会话，${active} 个进行中${snapshot.attention > 0 ? `（${snapshot.attention} 个等人处理）` : ''}`
+    )
+    for (const group of groups) {
+      const count = group.online
+        ? `${group.sessions.length}${group.working + group.attention > 0 ? `（${group.working + group.attention} 进行中）` : ''}`
+        : '连不上'
+      lines.push(`${group.label}: ${count}`)
+    }
   }
 
   let shown = 0
   for (const group of groups) {
-    if (!onlyHostId) {
-      lines.push(`${group.label}: ${group.online ? group.sessions.length : '连不上'}`)
-    }
     for (const row of group.sessions) {
-      if (shown >= limit) continue
-      lines.push(`  · ${sessionLine(row, snapshot.at)}`)
+      if (row.state === 'done') continue
+      if (shown >= limit) break
+      lines.push(`  · ${onlyHostId ? '' : `${group.label} `}${sessionLine(row, snapshot.at)}`)
       shown += 1
     }
   }
-  const rest = count - shown
-  if (rest > 0) lines.push(`  …另外 ${rest} 个没列出`)
+  if (active === 0) lines.push('现在没有进行中的会话')
+  else if (active > shown) lines.push(`  …另外 ${active - shown} 个进行中没列出`)
   lines.push('点击打开会话列表')
   return lines.join('\n')
 }
@@ -421,8 +473,8 @@ export function buildStatusItems(
   const items: StatusItem[] = [
     {
       id: 'total',
-      text: `进行中: ${snapshot.total}`,
-      tone: snapshot.attention > 0 ? tones.attention : snapshot.total > 0 ? tones.running : tones.idle,
+      text: `会话 ${snapshot.total}${snapshot.active > 0 ? ` (${snapshot.active} 进行中)` : ''}`,
+      tone: snapshot.attention > 0 ? tones.attention : snapshot.active > 0 ? tones.running : tones.idle,
       tooltip: buildTooltip(snapshot),
       visible: true
     }
@@ -434,6 +486,7 @@ export function buildStatusItems(
       items.push({ id: HOST_ITEM_IDS[index], text: '', visible: false })
       continue
     }
+    const active = group.working + group.attention
     const stateTone: Tone = !group.online
       ? tones.idle
       : group.attention > 0
@@ -443,7 +496,9 @@ export function buildStatusItems(
           : tones.idle
     items.push({
       id: HOST_ITEM_IDS[index],
-      text: group.online ? `${group.label}: ${group.sessions.length}` : `${group.label}: 连不上`,
+      text: group.online
+        ? `${group.label}: ${group.sessions.length}${active > 0 ? ` (${active} 进行中)` : ''}`
+        : `${group.label}: 连不上`,
       tone: hostTone(perHost, group.hostId, group.label) ?? stateTone,
       tooltip: group.online ? buildTooltip(snapshot, group.hostId) : `${group.label} 现在连不上，数字是上一轮的`,
       visible: true
@@ -500,56 +555,68 @@ function createRuntime(orca: OrcaWorkerApi) {
     }
   }
 
+  /** 这台 Orca 认得哪些机器：先问 `host list`，问不到就退回 `agent list` 自带的 hostScope。 */
+  async function resolveTargets(): Promise<HostTarget[]> {
+    try {
+      const parsed = parseJson(await runCli(['host', 'list', '--json'])) as CliHostList
+      const list = hostsFromList(parsed.result?.hosts ?? [])
+      if (list.length > 0) return list
+    } catch (error) {
+      log(`问主机清单失败：${String(error)}`)
+    }
+
+    try {
+      const local = await agentList(null)
+      const fallback: HostTarget[] = [{ hostId: 'local', selector: null, name: '本机' }]
+      for (const host of parseHostScope(local)) {
+        fallback.push({ hostId: host.hostId, selector: host.selector, name: host.hostId })
+      }
+      for (const host of lastByHost.values()) {
+        if (!fallback.some((target) => target.hostId === host.hostId)) {
+          fallback.push({ hostId: host.hostId, selector: host.selector, name: host.hostId })
+        }
+      }
+      return fallback
+    } catch (error) {
+      log(`问本机会话失败：${String(error)}`)
+      const cached = [...lastByHost.values()].map((host) => ({
+        hostId: host.hostId,
+        selector: host.selector,
+        name: host.hostId
+      }))
+      return cached.length > 0 ? cached : [{ hostId: 'local', selector: null, name: '本机' }]
+    }
+  }
+
   async function scan(): Promise<Snapshot> {
     if (Date.now() - namesReadAt > 300_000) {
       names = await environmentNames()
       namesReadAt = Date.now()
     }
 
-    const hosts: HostFetch[] = []
-    let remote: { hostId: string; selector: string }[] = []
-
-    // 本机这一趟顺带把「还连着哪些主机」问出来。
-    try {
-      const local = await agentList(null)
-      hosts.push({ hostId: 'local', selector: null, agents: local.result?.agents ?? [], online: true })
-      remote = parseHostScope(local)
-    } catch (error) {
-      log(`问本机会话失败：${String(error)}`)
-      const cached = lastByHost.get('local')
-      hosts.push({
-        hostId: 'local',
-        selector: null,
-        agents: cached?.agents ?? [],
-        online: false
-      })
-      remote = [...lastByHost.values()]
-        .filter((host) => host.hostId !== 'local' && host.selector)
-        .map((host) => ({ hostId: host.hostId, selector: host.selector as string }))
-    }
-
-    const answers = await Promise.all(
-      remote.map(async (host) => {
+    const targets = await resolveTargets()
+    const hosts: HostFetch[] = await Promise.all(
+      targets.map(async (target) => {
         try {
-          const answer = await agentList(host.selector)
-          return { host, agents: answer.result?.agents ?? [], online: true }
+          const answer = await agentList(target.selector)
+          return {
+            hostId: target.hostId,
+            selector: target.selector,
+            agents: answer.result?.agents ?? [],
+            online: true
+          }
         } catch (error) {
-          log(`问 ${host.selector} 的会话失败：${String(error)}`)
-          return { host, agents: [] as CliAgent[], online: false }
+          log(`问 ${target.selector ?? '本机'} 的会话失败：${String(error)}`)
+          return {
+            hostId: target.hostId,
+            selector: target.selector,
+            // 连不上时保留上一轮的数据，状态栏不闪回 0。
+            agents: lastByHost.get(target.hostId)?.agents ?? [],
+            online: false
+          }
         }
       })
     )
-
-    for (const answer of answers) {
-      const cached = lastByHost.get(answer.host.hostId)
-      hosts.push({
-        hostId: answer.host.hostId,
-        selector: answer.host.selector,
-        // 连不上时保留上一轮的数据，状态栏不闪回 0。
-        agents: answer.online ? answer.agents : (cached?.agents ?? []),
-        online: answer.online
-      })
-    }
 
     lastByHost.clear()
     for (const host of hosts) lastByHost.set(host.hostId, host)

@@ -53,6 +53,17 @@ const remoteBusy = [
 ]
 
 setCliRunner(async (args) => {
+  if (args[0] === 'host') {
+    return JSON.stringify({
+      ok: true,
+      result: {
+        hosts: [
+          { kind: 'local', id: 'local', selector: '--host local', machineName: 'dev', platform: 'linux' },
+          { kind: 'environment', id: 'a00cbfe0-5cb3-49b0-b921-a666b067d8b9', name: '10.10.10.33', selector: '--environment 10.10.10.33' }
+        ]
+      }
+    })
+  }
   if (args[0] === 'environment') {
     return JSON.stringify({
       ok: true,
