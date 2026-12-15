@@ -1,8 +1,15 @@
 // 插件自己的 worker：统计各主机进行中的会话、刷新状态栏、给面板供数，并处理"跳到会话"。
+//
+// 数据来源只有一个：Orca 自带的 CLI `agent list --json`。
+// - 它列的是 Orca 自己的会话（聊天面板与终端里的 agent 都算），带状态、标题、所在工作区、会话 id。
+// - 不加 --environment 时只看本机，输出里的 hostScope 会点名这台 Orca 还连着哪些主机、各自用哪个
+//   --environment 值；对每台再跑一次就拿到那台机器上的会话。
+// 这样跨主机、folder 工作区、聊天会话都能覆盖（宿主 API 的 agents.list 只看本机、且只认 worktree）。
+//
 // 无构建步骤：Orca 加载时直接转译本文件。保存会让 worker 重启、内存状态清空，所以只有
 // 需要跨重启保留的东西才写 orca.storage。
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentState, HostGroup, SessionRow, Snapshot } from './protocol'
@@ -13,32 +20,48 @@ const FOCUS_KEY = 'focusHost'
 const HOST_SLOTS = 7
 const HOST_ITEM_IDS = Array.from({ length: HOST_SLOTS }, (_, i) => `host-${i + 1}`)
 const FALLBACK_PLUGIN_KEY = `local.${PLUGIN_ID}`
+const CLI_TIMEOUT_MS = 20_000
 
 // ---------------------------------------------------------------------------
-// Orca 侧的数据形状（只列用到的字段）
+// Orca CLI 的数据形状（只列用到的字段）
 // ---------------------------------------------------------------------------
 
-type WorkspaceRow = {
-  id: string
-  kind: 'worktree' | 'folder'
-  name: string
-  branch: string | null
-  hostId: string | null
-  status?: { state: string; unread: boolean; terminalCount: number; lastActivityAt: number | null }
-}
-
-type AgentRow = {
-  terminalId: string | null
-  title: string | null
+type CliAgent = {
+  orcaSessionId: string
+  kind: string
   agent: string | null
   state: AgentState
-  stateStartedAt: number
-  sessionId?: string | null
-  task?: { title: string } | null
+  worktreeId: string
+  workspace: string
+  repo?: string
+  title: string
+  updatedAt: number
+}
+
+type HostScope = {
+  hostIds?: string[]
+  omittedHostIds?: string[]
+  omittedHostSelectors?: { hostId: string; selector: string }[]
+}
+
+type CliAnswer = {
+  ok?: boolean
+  result?: { agents?: CliAgent[]; hostScope?: HostScope; truncated?: boolean }
+  error?: { code?: string; message?: string }
+}
+
+type EnvironmentRow = { id: string; name: string }
+
+/** 这一轮问到的一台主机。 */
+type HostFetch = {
+  hostId: string
+  selector: string | null
+  agents: CliAgent[]
+  online: boolean
 }
 
 // ---------------------------------------------------------------------------
-// 纯函数：把 Orca 的原始数据折叠成"按主机分组的进行中会话"
+// 纯函数
 // ---------------------------------------------------------------------------
 
 /** 进行中 = 不是在 done 上待着。blocked / waiting 也算，它们等的是人。 */
@@ -46,36 +69,36 @@ export function isActive(state: AgentState): boolean {
   return state === 'working' || state === 'blocked' || state === 'waiting'
 }
 
-/** 「ssh-1795065428504-5ldgbt」→「5ldgbt」，只当没有别名和环境名时的兜底。 */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** 主机 ID 的"核"：去掉 ssh: / runtime: 这类前缀，方便写别名时少打几个字。 */
+function hostCore(value: string): string {
+  return value.trim().replace(/^(ssh|runtime|environment)[:\-]/i, '')
+}
+
+/** 「ssh-1795065428504-5ldgbt」→「5ldgbt」，只当没有别名、环境名、地址时的兜底。 */
 function shortHost(hostId: string): string {
   const tail = hostId.split(/[-:]/).filter(Boolean).pop()
   return tail && tail.length <= 10 ? tail : hostId.slice(0, 8)
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-/** 主机 ID 的"核"：去掉 ssh: / ssh- / runtime: 这类前缀，方便写别名时少打几个字。 */
-function hostCore(value: string): string {
-  return value.trim().replace(/^(ssh|runtime|environment)[:\-]/i, '')
-}
-
 /**
- * 主机显示名：本机 → 本机；配对过的远程环境 → 环境名（orca-environments.json 里的 name）；
- * ssh 主机 → 别名，没有别名时用 id 尾巴。别名优先级最高。
+ * 主机显示名：本机 → 本机；远程 → 别名 > 环境名（`environment list` 里的 name）> 连地址 > id 尾巴。
+ * 别名优先级最高，可以写完整 hostId，也可以只写 `runtime:` 后面的那段。
  */
 export function hostLabel(
-  hostId: string | null,
+  hostId: string,
   aliases: Map<string, string>,
-  environmentNames: Map<string, string>
+  environmentNames: Map<string, string>,
+  selector: string | null = null
 ): string {
-  if (!hostId || hostId === 'local') return '本机'
+  if (hostId === 'local') return '本机'
   const bare = hostId.replace(/^runtime:/, '').replace(/^environment:/, '')
-  // 别名可以写成完整 hostId（local / ssh:xxx / runtime:uuid），也可以只写核。
   const alias = aliases.get(hostId) ?? aliases.get(bare) ?? aliases.get(hostCore(hostId))
   if (alias) return alias
   const environment = environmentNames.get(bare) ?? environmentNames.get(hostCore(hostId))
   if (environment) return environment
-  if (hostId.startsWith('ssh:')) return shortHost(hostCore(hostId))
+  if (selector) return selector
   return shortHost(bare)
 }
 
@@ -96,83 +119,83 @@ export function parseAliases(raw: unknown): Map<string, string> {
   return aliases
 }
 
-type BuildInput = {
-  workspaces: WorkspaceRow[]
-  agentsByWorkspace: Map<string, AgentRow[]>
-  aliases: Map<string, string>
-  environmentNames: Map<string, string>
-  truncated: boolean
-  /** 这台 Orca 连着的主机（哪怕当前没有会话，也要在状态栏占一格）。 */
-  knownHostIds?: string[]
-  now: number
+/** `--environment 10.10.11.101` → `10.10.11.101`；拿不到就用环境 uuid 兜底（选择器认 id）。 */
+export function parseHostScope(answer: CliAnswer): { hostId: string; selector: string }[] {
+  const scope = answer.result?.hostScope
+  if (!scope) return []
+  const byHost = new Map<string, string>()
+  for (const entry of scope.omittedHostSelectors ?? []) {
+    const value = String(entry.selector ?? '').trim().replace(/^--environment\s+/, '').trim()
+    if (entry.hostId && value) byHost.set(entry.hostId, value)
+  }
+  return (scope.omittedHostIds ?? []).map((hostId) => ({
+    hostId,
+    selector: byHost.get(hostId) ?? hostId.replace(/^runtime:/, '')
+  }))
+}
+
+/** Orca CLI 的 worktreeId → 宿主接口 workspace.open 认的 workspaceId。 */
+export function workspaceIdOf(worktreeId: string): string {
+  if (!worktreeId) return ''
+  if (worktreeId.startsWith('folder:') || worktreeId.startsWith('id:') || worktreeId.startsWith('identity:')) {
+    return worktreeId
+  }
+  return `id:${worktreeId}`
 }
 
 const STATE_ORDER: Record<AgentState, number> = { blocked: 0, waiting: 1, working: 2, done: 3 }
 
+type BuildInput = {
+  hosts: HostFetch[]
+  aliases: Map<string, string>
+  environmentNames: Map<string, string>
+  now: number
+}
+
 export function buildSnapshot(input: BuildInput): Snapshot {
-  const byHost = new Map<string, HostGroup>()
+  const groups: HostGroup[] = []
+  let partial = false
 
-  for (const workspace of input.workspaces) {
-    const agents = input.agentsByWorkspace.get(workspace.id)
-    if (!agents || agents.length === 0) continue
-    const hostId = workspace.hostId ?? 'local'
-
-    for (const agent of agents) {
-      if (!isActive(agent.state)) continue
-      const group =
-        byHost.get(hostId) ??
-        (() => {
-          const created: HostGroup = {
-            hostId,
-            label: hostLabel(hostId, input.aliases, input.environmentNames),
-            sessions: [],
-            working: 0,
-            attention: 0
-          }
-          byHost.set(hostId, created)
-          return created
-        })()
-
-      const row: SessionRow = {
-        key: agent.terminalId ?? `${workspace.id}:${agent.sessionId ?? agent.stateStartedAt}`,
-        terminalId: agent.terminalId,
-        title: (agent.title || agent.task?.title || workspace.name || '(未命名会话)').trim(),
-        agent: agent.agent,
-        state: agent.state,
-        stateStartedAt: agent.stateStartedAt,
-        workspaceId: workspace.id,
-        workspaceName: workspace.name,
-        branch: workspace.branch,
-        hostId,
-        task: agent.task?.title ?? null
-      }
-      group.sessions.push(row)
-      if (agent.state === 'working') group.working += 1
-      else group.attention += 1
-    }
-  }
-
-  for (const hostId of input.knownHostIds ?? []) {
-    if (byHost.has(hostId)) continue
-    byHost.set(hostId, {
-      hostId,
-      label: hostLabel(hostId, input.aliases, input.environmentNames),
+  for (const host of input.hosts) {
+    if (!host.online) partial = true
+    const group: HostGroup = {
+      hostId: host.hostId,
+      label: hostLabel(host.hostId, input.aliases, input.environmentNames, host.selector),
+      online: host.online,
       sessions: [],
       working: 0,
       attention: 0
-    })
-  }
+    }
 
-  for (const group of byHost.values()) {
+    for (const agent of host.agents) {
+      if (!isActive(agent.state)) continue
+      const title = (agent.title || agent.workspace || '(未命名会话)').trim()
+      group.sessions.push({
+        key: `${host.hostId}:${agent.orcaSessionId}`,
+        orcaSessionId: agent.orcaSessionId,
+        title,
+        agent: agent.agent ?? null,
+        kind: agent.kind ?? 'chat',
+        state: agent.state,
+        workspaceId: workspaceIdOf(agent.worktreeId),
+        workspaceName: agent.workspace || title,
+        hostId: host.hostId,
+        updatedAt: Number(agent.updatedAt) || input.now
+      })
+      if (agent.state === 'working') group.working += 1
+      else group.attention += 1
+    }
+
     group.sessions.sort((a, b) => {
       const order = STATE_ORDER[a.state] - STATE_ORDER[b.state]
       if (order !== 0) return order
-      return b.stateStartedAt - a.stateStartedAt
+      return b.updatedAt - a.updatedAt
     })
+    groups.push(group)
   }
 
   // 本机永远排第一，其余按会话数从多到少，数量相同按名字；零会话的主机排最后但不会被丢掉。
-  const groups = [...byHost.values()].sort((a, b) => {
+  groups.sort((a, b) => {
     if (a.hostId === 'local') return -1
     if (b.hostId === 'local') return 1
     if (b.sessions.length !== a.sessions.length) return b.sessions.length - a.sessions.length
@@ -182,42 +205,11 @@ export function buildSnapshot(input: BuildInput): Snapshot {
   const total = groups.reduce((sum, group) => sum + group.sessions.length, 0)
   const attention = groups.reduce((sum, group) => sum + group.attention, 0)
 
-  return { at: input.now, groups, total, attention, truncated: input.truncated }
+  return { at: input.now, groups, total, attention, partial }
 }
 
 // ---------------------------------------------------------------------------
-// 本地文件：配对环境的名字（拿不到就算了，不影响统计）
-// ---------------------------------------------------------------------------
-
-function userDataDir(): string | null {
-  const fromEnv = process.env.ORCA_USER_DATA_PATH
-  if (fromEnv) return fromEnv
-  const home = process.env.HOME || process.env.USERPROFILE
-  if (!home) return null
-  return path.join(home, '.config', 'orca')
-}
-
-export function readEnvironmentNames(): Map<string, string> {
-  const names = new Map<string, string>()
-  const dir = userDataDir()
-  if (!dir) return names
-  try {
-    const file = path.join(dir, 'orca-environments.json')
-    if (!existsSync(file)) return names
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
-      environments?: { id?: string; name?: string }[]
-    }
-    for (const environment of parsed.environments ?? []) {
-      if (environment.id && environment.name) names.set(environment.id, environment.name)
-    }
-  } catch {
-    // 读不到就用 hostId 兜底，不影响会话统计。
-  }
-  return names
-}
-
-// ---------------------------------------------------------------------------
-// 打开面板：宿主没有给插件"打开自己面板"的接口，走 Orca 自带 CLI
+// Orca CLI：唯一的数据来源，也是"打开面板"的通道（宿主没给插件打开自己面板的接口）
 // ---------------------------------------------------------------------------
 
 type CliLocation = { bin: string; entry: string }
@@ -237,7 +229,15 @@ export function locateCli(execPath: string, exists: (file: string) => boolean = 
   return null
 }
 
-function runCli(args: string[], timeoutMs = 15000): Promise<string> {
+/** 测试用：换掉真正跑 CLI 的那一层。生产里一直是 runCli。 */
+let cliRunner: ((args: string[]) => Promise<string>) | null = null
+
+export function setCliRunner(runner: ((args: string[]) => Promise<string>) | null): void {
+  cliRunner = runner
+}
+
+function runCli(args: string[], timeoutMs = CLI_TIMEOUT_MS): Promise<string> {
+  if (cliRunner) return cliRunner(args)
   const cli = locateCli(process.execPath)
   if (!cli) return Promise.reject(new Error('没找到 Orca 自带的命令行入口'))
   const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
@@ -247,7 +247,7 @@ function runCli(args: string[], timeoutMs = 15000): Promise<string> {
     execFile(
       cli.bin,
       [cli.entry, ...args],
-      { env, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
       (error, stdout) => {
         if (error) reject(error)
         else resolve(String(stdout))
@@ -256,11 +256,42 @@ function runCli(args: string[], timeoutMs = 15000): Promise<string> {
   })
 }
 
-// ---------------------------------------------------------------------------
-// worker 主体
-// ---------------------------------------------------------------------------
+function parseJson(text: string): CliAnswer {
+  const trimmed = text.trim()
+  const at = trimmed.indexOf('{')
+  if (at < 0) throw new Error('CLI 没有返回 JSON')
+  return JSON.parse(trimmed.slice(at)) as CliAnswer
+}
 
-type SlotBindings = (string | null)[]
+async function agentList(selector: string | null): Promise<CliAnswer> {
+  const args = ['agent', 'list', '--json']
+  if (selector) args.push('--environment', selector)
+  const answer = parseJson(await runCli(args))
+  if (answer.ok === false) {
+    throw new Error(answer.error?.message || answer.error?.code || 'agent list 失败')
+  }
+  return answer
+}
+
+/** `environment list` 里的名字：用户给远程机器起的名字，比地址好认。 */
+async function environmentNames(): Promise<Map<string, string>> {
+  const names = new Map<string, string>()
+  try {
+    const parsed = parseJson(await runCli(['environment', 'list', '--json'])) as CliAnswer & {
+      result?: { environments?: EnvironmentRow[] }
+    }
+    for (const environment of parsed.result?.environments ?? []) {
+      if (environment.id && environment.name) names.set(environment.id, environment.name)
+    }
+  } catch {
+    // 没有配对环境就什么都没有，不影响统计。
+  }
+  return names
+}
+
+// ---------------------------------------------------------------------------
+// 状态栏文案
+// ---------------------------------------------------------------------------
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 
@@ -313,7 +344,7 @@ const STATE_TEXT: Record<AgentState, string> = {
   done: '已结束'
 }
 
-/** 会话跑了多久，按分钟取整，好让悬浮窗里的数字一分钟变一次。 */
+/** 多久没动，按分钟取整，好让悬浮窗里的数字一分钟变一次。 */
 export function formatElapsed(ms: number): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000)
   if (minutes < 1) return '不到 1 分钟'
@@ -324,7 +355,7 @@ export function formatElapsed(ms: number): string {
 }
 
 export function sessionLine(row: SessionRow, now: number): string {
-  return `${row.title} · ${STATE_TEXT[row.state]} ${formatElapsed(now - row.stateStartedAt)}`
+  return `${row.title} · ${STATE_TEXT[row.state]} · ${formatElapsed(now - row.updatedAt)}没动`
 }
 
 /** 鼠标悬停时那几行：先按主机点名，再逐条列正在跑的会话。 */
@@ -333,7 +364,11 @@ export function buildTooltip(snapshot: Snapshot, onlyHostId: string | null = nul
     ? snapshot.groups.filter((group) => group.hostId === onlyHostId)
     : snapshot.groups
   const count = groups.reduce((sum, group) => sum + group.sessions.length, 0)
-  if (count === 0) return onlyHostId ? '这台主机当前没有进行中的会话' : '当前没有进行中的会话'
+  const offline = groups.filter((group) => !group.online)
+  if (count === 0) {
+    const head = onlyHostId ? '这台主机当前没有进行中的会话' : '当前没有进行中的会话'
+    return offline.length > 0 ? `${head}\n（${offline.map((group) => group.label).join('、')} 连不上）` : head
+  }
 
   const lines: string[] = []
   if (onlyHostId) {
@@ -345,7 +380,9 @@ export function buildTooltip(snapshot: Snapshot, onlyHostId: string | null = nul
 
   let shown = 0
   for (const group of groups) {
-    if (!onlyHostId) lines.push(`${group.label}: ${group.sessions.length}`)
+    if (!onlyHostId) {
+      lines.push(`${group.label}: ${group.online ? group.sessions.length : '连不上'}`)
+    }
     for (const row of group.sessions) {
       if (shown >= limit) continue
       lines.push(`  · ${sessionLine(row, snapshot.at)}`)
@@ -366,7 +403,7 @@ export type StatusItem = {
   visible?: boolean
 }
 
-/** 状态栏要显示的条目：一个总数 + 每台主机一个 `名字: 数量`。 */
+/** 单台主机自己指定的颜色，优先于按状态取的那一档。 */
 export function hostTone(tones: Map<string, Tone>, hostId: string, label: string): Tone | null {
   const byId = tones.get(hostId.toLowerCase())
   if (byId) return byId
@@ -375,6 +412,7 @@ export function hostTone(tones: Map<string, Tone>, hostId: string, label: string
   return tones.get(label.toLowerCase()) ?? null
 }
 
+/** 状态栏要显示的条目：一个总数 + 每台主机一个 `名字: 数量`。 */
 export function buildStatusItems(
   snapshot: Snapshot,
   tones: Tones,
@@ -396,14 +434,18 @@ export function buildStatusItems(
       items.push({ id: HOST_ITEM_IDS[index], text: '', visible: false })
       continue
     }
-    const stateTone: Tone =
-      group.attention > 0 ? tones.attention : group.working > 0 ? tones.running : tones.idle
+    const stateTone: Tone = !group.online
+      ? tones.idle
+      : group.attention > 0
+        ? tones.attention
+        : group.working > 0
+          ? tones.running
+          : tones.idle
     items.push({
       id: HOST_ITEM_IDS[index],
-      text: `${group.label}: ${group.sessions.length}`,
-      // 单独给这台主机指定的颜色优先于按状态取的那一档。
+      text: group.online ? `${group.label}: ${group.sessions.length}` : `${group.label}: 连不上`,
       tone: hostTone(perHost, group.hostId, group.label) ?? stateTone,
-      tooltip: buildTooltip(snapshot, group.hostId),
+      tooltip: group.online ? buildTooltip(snapshot, group.hostId) : `${group.label} 现在连不上，数字是上一轮的`,
       visible: true
     })
   }
@@ -411,13 +453,19 @@ export function buildStatusItems(
   return items
 }
 
+// ---------------------------------------------------------------------------
+// worker 主体
+// ---------------------------------------------------------------------------
+
+type SlotBindings = (string | null)[]
+
 function createRuntime(orca: OrcaWorkerApi) {
   let snapshot: Snapshot | null = null
   let focusHost = ''
   let slotHosts: SlotBindings = new Array(HOST_SLOTS).fill(null)
   let lastStatus = ''
-  let environmentNames = new Map<string, string>()
-  let environmentReadAt = 0
+  let names = new Map<string, string>()
+  let namesReadAt = 0
   let intervalSeconds = 5
   let timer: ReturnType<typeof setTimeout> | null = null
   let stopped = false
@@ -427,13 +475,9 @@ function createRuntime(orca: OrcaWorkerApi) {
   let aliases = new Map<string, string>()
   let tones: Tones = { ...DEFAULT_TONES }
   let hostTones = new Map<string, Tone>()
-  /** 下一轮要问的工作区：有会话的，加上事件刚点过名的。 */
-  let hot = new Set<string>()
-  /** 事件点过名、下一轮必须再问一次的工作区。 */
-  const dirty = new Set<string>()
-  let scans = 0
-  let fullScanDue = true
   let pluginKey: string | null = null
+  /** 上一轮各主机的结果；某台这一轮问不到时先拿它顶着。 */
+  const lastByHost = new Map<string, HostFetch>()
 
   const log = (message: string) => orca.log(`[host-session-monitor] ${message}`)
 
@@ -457,62 +501,60 @@ function createRuntime(orca: OrcaWorkerApi) {
   }
 
   async function scan(): Promise<Snapshot> {
-    const listed = await orca.host.call('workspace.list', { includeStatus: true })
-    const workspaces = listed.workspaces as WorkspaceRow[]
-    // workspace.list 的 terminalCount 不数 agent 会话（常是 0），所以不能拿它筛。
-    // 每次全量问一遍在几十个工作区时依然轻，但工作区一多就成了负担：
-    // 默认只问上一轮有会话的工作区 + 事件点过名的，隔一阵再全量对齐一次。
-    const full = fullScanDue || workspaces.length <= 25
-    const candidates = full ? workspaces : workspaces.filter((workspace) => hot.has(workspace.id))
+    if (Date.now() - namesReadAt > 300_000) {
+      names = await environmentNames()
+      namesReadAt = Date.now()
+    }
 
-    const agentsByWorkspace = new Map<string, AgentRow[]>()
-    let cursor = 0
-    const worker = async (): Promise<void> => {
-      while (cursor < candidates.length) {
-        const workspace = candidates[cursor++]
+    const hosts: HostFetch[] = []
+    let remote: { hostId: string; selector: string }[] = []
+
+    // 本机这一趟顺带把「还连着哪些主机」问出来。
+    try {
+      const local = await agentList(null)
+      hosts.push({ hostId: 'local', selector: null, agents: local.result?.agents ?? [], online: true })
+      remote = parseHostScope(local)
+    } catch (error) {
+      log(`问本机会话失败：${String(error)}`)
+      const cached = lastByHost.get('local')
+      hosts.push({
+        hostId: 'local',
+        selector: null,
+        agents: cached?.agents ?? [],
+        online: false
+      })
+      remote = [...lastByHost.values()]
+        .filter((host) => host.hostId !== 'local' && host.selector)
+        .map((host) => ({ hostId: host.hostId, selector: host.selector as string }))
+    }
+
+    const answers = await Promise.all(
+      remote.map(async (host) => {
         try {
-          const answer = await orca.host.call('agents.list', { workspaceId: workspace.id })
-          agentsByWorkspace.set(workspace.id, answer.agents as AgentRow[])
-        } catch {
-          // 工作区可能刚被删掉，跳过它即可。
+          const answer = await agentList(host.selector)
+          return { host, agents: answer.result?.agents ?? [], online: true }
+        } catch (error) {
+          log(`问 ${host.selector} 的会话失败：${String(error)}`)
+          return { host, agents: [] as CliAgent[], online: false }
         }
-      }
-    }
-    await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker))
+      })
+    )
 
-    // 下一轮要问谁：这一轮有会话的，加上事件刚点过名的。
-    const nextHot = new Set<string>()
-    for (const [workspaceId, agents] of agentsByWorkspace) {
-      if (agents.some((agent) => isActive(agent.state))) nextHot.add(workspaceId)
-    }
-    for (const workspaceId of dirty) nextHot.add(workspaceId)
-    hot = nextHot
-    dirty.clear()
-    fullScanDue = false
-    scans += 1
-    // 隔一阵全量对一次，防止漏掉没收到事件的工作区。
-    if (scans % 12 === 0) fullScanDue = true
-
-    if (Date.now() - environmentReadAt > 60_000) {
-      environmentNames = readEnvironmentNames()
-      environmentReadAt = Date.now()
+    for (const answer of answers) {
+      const cached = lastByHost.get(answer.host.hostId)
+      hosts.push({
+        hostId: answer.host.hostId,
+        selector: answer.host.selector,
+        // 连不上时保留上一轮的数据，状态栏不闪回 0。
+        agents: answer.online ? answer.agents : (cached?.agents ?? []),
+        online: answer.online
+      })
     }
 
-    const knownHostIds = [
-      'local',
-      ...[...environmentNames.keys()].map((id) => `runtime:${id}`),
-      ...workspaces.map((workspace) => workspace.hostId).filter((hostId): hostId is string => Boolean(hostId))
-    ]
+    lastByHost.clear()
+    for (const host of hosts) lastByHost.set(host.hostId, host)
 
-    return buildSnapshot({
-      workspaces,
-      agentsByWorkspace,
-      aliases,
-      environmentNames,
-      knownHostIds,
-      truncated: Boolean(listed.truncated),
-      now: Date.now()
-    })
+    return buildSnapshot({ hosts, aliases, environmentNames: names, now: Date.now() })
   }
 
   async function applyStatusBar(next: Snapshot): Promise<void> {
@@ -587,16 +629,17 @@ function createRuntime(orca: OrcaWorkerApi) {
     debounce = setTimeout(() => {
       debounce = null
       void refresh('会话状态变化')
-    }, 600)
+    }, 500)
   }
 
   async function resolvePluginKey(): Promise<string> {
     if (pluginKey) return pluginKey
     try {
-      const output = await runCli(['plugin', 'list', '--json'])
-      const parsed = JSON.parse(output) as { result?: { plugins?: { pluginKey?: string }[] } }
-      const match = (parsed.result?.plugins ?? []).find((plugin) =>
-        String(plugin.pluginKey ?? '').endsWith(`.${PLUGIN_ID}`)
+      const parsed = JSON.parse(await runCli(['plugin', 'list', '--json'])) as CliAnswer & {
+        result?: { plugins?: { pluginKey?: string }[] }
+      }
+      const match = (parsed.result?.plugins ?? []).find((entry) =>
+        String(entry.pluginKey ?? '').endsWith(`.${PLUGIN_ID}`)
       )
       if (match?.pluginKey) {
         pluginKey = match.pluginKey
@@ -634,6 +677,42 @@ function createRuntime(orca: OrcaWorkerApi) {
     }
   }
 
+  /**
+   * 跳到会话：本机先按会话 id 找到终端并聚焦（精准落到那个 pane）；
+   * 都不成或者远程，就打开它所在的工作区——远程工作区也是同一条路。
+   */
+  async function focusSession(input: {
+    hostId: string
+    workspaceId: string
+    orcaSessionId: string
+  }): Promise<{ focused: boolean; via: 'terminal' | 'workspace' | 'none' }> {
+    const workspaceId = input.workspaceId || ''
+    if (input.hostId === 'local' && input.orcaSessionId) {
+      try {
+        const answer = (await orca.host.call('agents.list', { workspaceId })) as {
+          agents: { terminalId: string | null; sessionId?: string | null }[]
+        }
+        const hit = answer.agents.find(
+          (agent) => agent.terminalId && agent.sessionId && agent.sessionId === input.orcaSessionId
+        )
+        if (hit?.terminalId) {
+          const result = await orca.host.call('terminal.focus', { terminalId: hit.terminalId })
+          if (result.focused) return { focused: true, via: 'terminal' }
+        }
+      } catch (error) {
+        log(`按会话找终端失败：${String(error)}`)
+      }
+    }
+    if (!workspaceId) return { focused: false, via: 'none' }
+    try {
+      await orca.host.call('workspace.open', { workspaceId })
+      return { focused: true, via: 'workspace' }
+    } catch (error) {
+      log(`打开工作区失败：${String(error)}`)
+      return { focused: false, via: 'none' }
+    }
+  }
+
   async function answer(): Promise<{ snapshot: Snapshot | null; focusHost: string }> {
     // 面板打开时可能是 worker 刚启动，先给一份数据。
     if (!snapshot) await refresh('面板请求')
@@ -654,23 +733,7 @@ function createRuntime(orca: OrcaWorkerApi) {
     await refresh('面板手动刷新')
     return answer()
   })
-  orca.panels.handle('session.focus', async ({ terminalId, workspaceId }) => {
-    if (terminalId) {
-      try {
-        const result = await orca.host.call('terminal.focus', { terminalId })
-        if (result.focused) return { focused: true, via: 'terminal' as const }
-      } catch (error) {
-        log(`聚焦终端失败：${String(error)}`)
-      }
-    }
-    try {
-      await orca.host.call('workspace.open', { workspaceId })
-      return { focused: !terminalId, via: terminalId ? ('none' as const) : ('workspace' as const) }
-    } catch (error) {
-      log(`打开工作区失败：${String(error)}`)
-      return { focused: false, via: 'none' as const }
-    }
-  })
+  orca.panels.handle('session.focus', async (input) => focusSession(input))
 
   orca.commands.register('sessions.open', async () => {
     await openPanel(null)
@@ -684,17 +747,18 @@ function createRuntime(orca: OrcaWorkerApi) {
     await refresh('命令刷新')
   })
 
-  orca.events.on('agent.status.changed', (payload) => {
-    const workspaceId = payload.workspaceListId ?? payload.workspaceId ?? null
-    if (workspaceId) {
-      dirty.add(workspaceId)
-      hot.add(workspaceId)
-    }
+  orca.events.on('agent.status.changed', () => {
     refreshSoon()
   })
 
   orca.settings.onDidChange(({ key }) => {
-    if (key === 'intervalSeconds' || key === 'hostAliases' || key === 'pluginKey' || key.startsWith('tone') || key === 'hostTones') {
+    if (
+      key === 'intervalSeconds' ||
+      key === 'hostAliases' ||
+      key === 'pluginKey' ||
+      key.startsWith('tone') ||
+      key === 'hostTones'
+    ) {
       void loadSettings().then(schedule)
       if (key === 'hostAliases' || key === 'hostTones' || key.startsWith('tone')) {
         lastStatus = ''

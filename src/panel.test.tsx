@@ -7,60 +7,59 @@ const snapshot: Snapshot = {
   at: 10_000,
   total: 3,
   attention: 1,
-  truncated: false,
+  partial: false,
   groups: [
     {
       hostId: 'local',
       label: '本机',
+      online: true,
       working: 1,
       attention: 1,
       sessions: [
         {
-          key: 'term-a',
-          terminalId: 'term-a',
+          key: 'local:sess-a',
+          orcaSessionId: 'sess-a',
           title: 'orca维护',
           agent: 'doubao',
+          kind: 'chat',
           state: 'working',
-          stateStartedAt: 1_000,
-          workspaceId: 'local-1',
+          workspaceId: 'folder:abc',
           workspaceName: 'orca维护',
-          branch: 'main',
           hostId: 'local',
-          task: null
+          updatedAt: 9_000
         },
         {
-          key: 'term-b',
-          terminalId: 'term-b',
+          key: 'local:sess-b',
+          orcaSessionId: 'sess-b',
           title: '回归测试',
           agent: 'claude',
+          kind: 'terminal',
           state: 'blocked',
-          stateStartedAt: 2_000,
-          workspaceId: 'local-1',
-          workspaceName: 'orca维护',
-          branch: 'main',
+          workspaceId: 'id:abc::/home/dev/tasks',
+          workspaceName: '回归测试',
           hostId: 'local',
-          task: null
+          updatedAt: 8_000
         }
       ]
     },
     {
       hostId: 'runtime:abc',
       label: '10.10.11.101',
+      online: true,
       working: 1,
       attention: 0,
       sessions: [
         {
-          key: 'term-c',
-          terminalId: 'term-c',
+          key: 'runtime:abc:sess-c',
+          orcaSessionId: 'sess-c',
           title: '集群巡检',
           agent: 'kimi',
+          kind: 'chat',
           state: 'working',
-          stateStartedAt: 3_000,
-          workspaceId: 'remote-1',
+          workspaceId: 'id:abc::/opt/inspect',
           workspaceName: '巡检',
-          branch: 'main',
           hostId: 'runtime:abc',
-          task: null
+          updatedAt: 9_500
         }
       ]
     }
@@ -102,7 +101,7 @@ test('按主机列出会话，点标题就跳过去', async () => {
 })
 
 test('没有进行中的会话时给空状态', async () => {
-  const empty: Snapshot = { at: 10_000, total: 0, attention: 0, truncated: false, groups: [] }
+  const empty: Snapshot = { at: 10_000, total: 0, attention: 0, partial: false, groups: [] }
   const mounted = await mount(panel, { host: host(empty) })
   await mounted.settled()
   assert.ok(mounted.find({ text: /没有进行中的会话/ }), '应给空状态')

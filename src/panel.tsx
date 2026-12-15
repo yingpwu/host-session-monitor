@@ -67,12 +67,13 @@ async function jump(row: SessionRow): Promise<void> {
   set(noticeText, null)
   try {
     const result = await plugin.request('session.focus', {
-      terminalId: row.terminalId,
-      workspaceId: row.workspaceId
+      hostId: row.hostId,
+      workspaceId: row.workspaceId,
+      orcaSessionId: row.orcaSessionId
     })
     if (!result.focused) set(errorText, '没跳过去：这个会话可能已经关掉了，或者窗口不在工作区页面。')
-    // 聊天型会话在 Orca 里不是终端，插件接口只到工作区一级，这里说清楚，免得以为点错了。
-    else if (result.via === 'workspace') set(noticeText, '聊天会话只能定位到它所在的工作区，已经切过去了。')
+    // 聊天会话在 Orca 里不是终端，插件接口只到工作区一级，这里说清楚，免得以为点错了。
+    else if (result.via === 'workspace') set(noticeText, '已切到它所在的工作区，聊天窗在右侧。')
   } catch (error) {
     set(errorText, `跳转失败：${reason(error)}`)
   } finally {
@@ -120,6 +121,7 @@ export default function Panel() {
 
   const groups = focus ? current.groups.filter((group) => group.hostId === focus) : current.groups
   const shown = groups.reduce((sum, group) => sum + group.sessions.length, 0)
+  const offline = current.groups.filter((group) => !group.online)
 
   return (
     <Stack gap="md">
@@ -146,7 +148,7 @@ export default function Panel() {
               tooltip={`只看 ${group.label}`}
               onPress={() => set(focusHost, focus === group.hostId ? '' : group.hostId)}
             >
-              {group.label}: {group.sessions.length}
+              {group.label}: {group.online ? group.sessions.length : '连不上'}
             </Button>
           ))}
         </Row>
@@ -182,7 +184,7 @@ export default function Panel() {
                 {group.label}
               </Text>
               <Text muted size="xs">
-                {group.sessions.length} 个
+                {group.online ? `${group.sessions.length} 个` : '连不上'}
               </Text>
             </Row>
             <List>
@@ -199,10 +201,9 @@ export default function Panel() {
                     <Text muted size="xs" truncate>
                       {row.workspaceName}
                       {row.agent ? ` · ${row.agent}` : ''}
-                      {row.branch ? ` · ${row.branch}` : ''}
                     </Text>
                     <Text muted size="xs">
-                      已跑 <RelativeTime at={row.stateStartedAt} format="duration" muted />
+                      <RelativeTime at={row.updatedAt} /> 动过
                     </Text>
                     {busy === row.key ? <Text size="xs">跳转中…</Text> : null}
                   </Row>
@@ -213,14 +214,14 @@ export default function Panel() {
           </Stack>
         ))}
 
-      {current.truncated ? (
+      {offline.length > 0 ? (
         <Text muted size="xs">
-          工作区太多，Orca 只返回了一部分，统计可能不全。
+          {offline.map((group) => group.label).join('、')} 连不上，显示的是上一轮的数字。
         </Text>
       ) : null}
 
       <Text muted size="xs">
-        更新于 <RelativeTime at={current.at} /> · 会话状态一变就会自动刷新
+        更新于 <RelativeTime at={current.at} /> · 数据来自 Orca 自己的会话列表
       </Text>
     </Stack>
   )

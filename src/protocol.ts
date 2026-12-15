@@ -4,26 +4,31 @@ export {}
 /** Orca 给 agent 的四种状态。done 表示这个会话当前没有在跑。 */
 export type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
 
-/** 列表里的一行：一个进行中的会话。 */
+/** 列表里的一行：一个进行中的会话，来源是 Orca 自己的 `agent list`。 */
 export type SessionRow = {
-  /** 面板内唯一键，取 terminalId，没有时退到 paneKey。 */
+  /** 面板内唯一键：hostId + 会话 id。 */
   key: string
-  terminalId: string | null
+  /** Orca 的会话 id，跳转和排重都用它。 */
+  orcaSessionId: string
   title: string
   agent: string | null
+  /** chat（Orca 面板里的聊天）或 terminal（终端里跑的 agent）。 */
+  kind: string
   state: AgentState
-  stateStartedAt: number
+  /** 打开工作区用的 id：worktree 是 `id:<repo>::<path>`，folder 原样。 */
   workspaceId: string
   workspaceName: string
-  branch: string | null
   hostId: string
-  task: string | null
+  /** 最后一次活动时间；Orca 不给「状态开始时间」，所以用它算「多久没动」。 */
+  updatedAt: number
 }
 
 /** 一台主机下所有进行中的会话。 */
 export type HostGroup = {
   hostId: string
   label: string
+  /** 这台主机这一轮问到了没有；连不上时保留 0，并在面板里标出来。 */
+  online: boolean
   sessions: SessionRow[]
   /** 真正在跑的（working）。 */
   working: number
@@ -37,8 +42,8 @@ export type Snapshot = {
   /** 进行中的会话总数（含等人处理的）。 */
   total: number
   attention: number
-  /** Orca 自己截断了工作区列表，统计可能不全。 */
-  truncated: boolean
+  /** 有主机这一轮没问成，数字可能偏小。 */
+  partial: boolean
 }
 
 export type SnapshotAnswer = {
@@ -55,7 +60,7 @@ declare module 'orca' {
     'sessions.refresh': { output: SnapshotAnswer }
     /** 点会话标题：让 Orca 跳到那个会话。 */
     'session.focus': {
-      input: { terminalId: string | null; workspaceId: string }
+      input: { hostId: string; workspaceId: string; orcaSessionId: string }
       output: { focused: boolean; via: 'terminal' | 'workspace' | 'none' }
     }
   }

@@ -5,26 +5,36 @@
 ## 长什么样
 
 - 状态栏右侧：`进行中: 3`，后面跟着**每一台连着的主机**一小块 `本机: 2`、`10.10.10.33: 0`、`10.10.11.101: 0`（最多 7 台，多的主机只出现在汇总项的悬停提示里）。位置是 Orca 的默认右对齐，也就是系统托盘图标左侧那一串。
-- 主机清单 = 本机 + `orca-environments.json` 里每个已配对的远程 Orca 服务器 + 工作区里出现过的 hostId。**没有会话的主机也占一格，显示 `名称: 0` 并转灰**，这样一眼能看出哪几台连上了、哪台在干活。
-- 鼠标停在汇总项上：浮出全部正在运行的会话（按主机分组，每行 `标题 · 状态 已跑多久`）；停在某一台主机上只浮出这一台的。
+- 主机清单 = 本机 + 这台 Orca 连着的每一台远程 Orca（由 Orca 自己报出来）。**没有会话的主机也占一格，显示 `名称: 0` 并转灰**，这样一眼能看出哪几台连上了、哪台在干活；某台连不上时写 `名称: 连不上`，数字保留上一轮。
+- 鼠标停在汇总项上：浮出全部正在运行的会话（按主机分组，每行 `标题 · 状态 · 多久没动`）；停在某一台主机上只浮出这一台的。
 - 颜色随状态走，默认：绿色 = 有会话在跑，橙色 = 有会话在「等你处理 / 等确认」，灰色 = 空闲；三档都能在设置里改（见下）。
 - 点汇总项打开列表；点某台主机的那一块，打开列表并只看这一台。
-- 列表里按主机分组，每一行是 `标题` + 状态徽章 + `工作区 · agent · 已跑多久`；点一行就跳过去。
+- 列表里按主机分组，每一行是 `标题` + 状态徽章 + `工作区 · agent · 多久没动`；点一行就跳过去。
 
 ## 悬停浮窗的边界
 
 插件接口里状态栏项只有 `text / icon / tone / tooltip / visible / command` 这几个字段，**没有 hover 事件，也不能在被点之前弹出自己画的窗口**。所以悬停浮出来的是 Orca 原生的提示框（把多行文本塞进 `tooltip`，换行符照样生效）：内容是按主机分好的会话清单，但样式跟随系统、没有按钮、延迟由 Orca 决定。真要点选跳转，还是点一下打开右侧栏列表。
 
-## 会话怎么算「进行中」
+## 会话从哪来
 
-数据来自 Orca 自己的宿主接口：`workspace.list` 拿工作区和主机，`agents.list` 拿每个工作区里的 agent 会话；远程主机名字读 `orca-environments.json`（宿主 API 没有「列出主机」的方法），`state` 不是 `done` 的都算进行中（`working` 在跑，`blocked` / `waiting` 等人）。`agent.status.changed` 事件一到就立刻重算，平时按设置里的间隔兜底刷新。
+只用 Orca 自己的接口，不读它的配置文件、不猜：
 
-为了不把每个工作区都问一遍：默认只问上一轮有会话的工作区，加上事件点过名的；工作区超过 25 个时每 12 轮再全量对一次。工作区少的时候直接全量。
+```sh
+orca agent list --json                      # 本机：本机的会话 + 这台 Orca 还连着哪些主机
+orca agent list --environment <远程> --json  # 每台连着的远程 Orca 各跑一次
+```
+
+`agent list` 是 Orca 的 CLI（`<Orca>/resources/app.asar.unpacked/out/cli/index.js`，用 Orca 自己的可执行文件跑），列的是 Orca 里的会话：聊天面板和终端里的 agent 都算，带状态、标题、所在工作区、会话 id。
+本机那一次的 `hostScope.omittedHostIds` / `omittedHostSelectors` 就是「还连着哪些主机、各自用哪个 `--environment` 值」，所以主机清单也是 Orca 自己给的，配对环境名从 `environment list` 读。
+
+`state` 不是 `done` 的都算进行中（`working` 在跑，`blocked` / `waiting` 等人）。`agent.status.changed` 事件一到就立刻重算，平时按设置里的间隔兜底刷新（默认 5 秒，四条命令并行，一次约 0.5 秒）。
+
+之前用宿主 API 的 `agents.list` 是错的：它只看**本机**、只认 worktree 工作区，folder 工作区（Windows 上基本都是）直接报错，所以 Windows 连本机都显示 0、远程永远是 0。
 
 ## 点标题跳到会话
 
-- 终端型会话：`terminal.focus`，直接定位到那个 pane。
-- 聊天型会话：Orca 把聊天当 pane 而不是 terminal，插件接口（1.4.306，宿主 API 1.10）里没有「按会话聚焦」的方法，所以退到 `workspace.open`，切到它所在的工作区，面板上会写一句说明。这是接口边界，不是懒得做。
+- 本机会话：先按会话 id 用 `agents.list` 找到它的终端，`terminal.focus` 直接定位到那个 pane。
+- 聊天会话和所有远程会话：插件接口（1.4.306，宿主 API 1.10）里没有「按会话 / 按远程终端聚焦」的方法，退到 `workspace.open` 切到它所在的工作区（远程工作区也是同一条路，Orca 会让那台机器打开它），面板上会写一句说明。这是接口边界，不是懒得做。
 
 ## 点状态栏怎么打开列表
 
@@ -50,7 +60,9 @@
 
 ## 需要的权限
 
-`workspace:read`、`workspace:write`（聚焦终端 / 打开工作区）、`agent:read`、`storage:own`、`settings:own`、`notifications:show`。
+`workspace:read`（`agents.list` 要读工作区）、`workspace:write`（聚焦终端 / 打开工作区）、`agent:read`、`storage:own`、`settings:own`、`notifications:show`。
+
+插件还会跑 Orca 自带的 CLI（`agent list` / `environment list` / `plugin open`），那是同一个应用自己的命令行，不需要额外权限。
 
 ## 代码结构
 
@@ -68,6 +80,10 @@ orca plugin dev load .      # 加载到 Orca（改代码热重载）
 orca plugin logs local.host-session-monitor
 orca plugin shot local.host-session-monitor --status-bar
 ```
+
+## 换版本时注意
+
+0.2.x 只看得见本机的 worktree 工作区；0.3.0 改成 `agent list` 之后才覆盖远程主机、folder 工作区和聊天会话。装到别的机器时权限、命令、状态栏项都没变，但代码变了，指纹会变，要重新 `--approve`。
 
 `npx tsc -p .` 需要联网装 `typescript` 与 `@types/node`（worker 用了 `node:child_process` / `node:fs` / `node:path`），本机没装，所以类型检查没跑；运行时和测试都不依赖它。
 ## 安装到别的机器

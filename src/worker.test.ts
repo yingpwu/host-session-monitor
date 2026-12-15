@@ -1,7 +1,5 @@
 // 用 Orca 传给 worker 的那个 orca 对象跑 activate(orca)，下面垫一个 mock 宿主。
-// 环境清单指向一个不存在的目录，免得测试读到这台机器真正连着的主机。
-process.env.ORCA_USER_DATA_PATH = '/tmp/host-session-monitor-test/no-orca-data'
-
+// 数据全部来自 Orca CLI，所以这里把 CLI 那一层换成假的，不真的去起进程。
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
 import {
@@ -12,57 +10,131 @@ import {
   hostLabel,
   locateCli,
   parseAliases,
-  parseHostTones
+  parseHostScope,
+  parseHostTones,
+  setCliRunner,
+  workspaceIdOf
 } from './worker'
 
-const workspaces = [
+const COMMANDS = [
+  'sessions.open',
+  ...Array.from({ length: 7 }, (_, i) => `sessions.open.host${i + 1}`),
+  'sessions.refresh'
+]
+
+const REMOTE_A = 'runtime:303796c1-33a2-4301-ad47-3f64e8fdde1b'
+const REMOTE_B = 'runtime:4d3f7e57-1472-4e85-b4f1-b3e90254055c'
+
+const localAgents = [
   {
-    id: 'local-1',
-    kind: 'folder' as const,
-    name: 'orca维护',
-    path: '/home/dev/.orca/bots/orca',
-    branch: 'main',
-    hostId: 'local',
-    status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: 1 }
+    orcaSessionId: 'sess-a',
+    kind: 'chat',
+    agent: 'kimi',
+    state: 'working' as const,
+    worktreeId: 'folder:4c361862-9a05-4363-b34a-79f53cc139e7',
+    workspace: 'orca维护',
+    title: 'orca维护',
+    updatedAt: 9_000
+  },
+  {
+    orcaSessionId: 'sess-b',
+    kind: 'terminal',
+    agent: 'claude',
+    state: 'blocked' as const,
+    worktreeId: '4f46da3e-7857-4a30-9a42-6f26096c1119::/home/dev/tasks',
+    workspace: '任务队列',
+    title: '回归测试',
+    updatedAt: 8_000
+  },
+  {
+    orcaSessionId: 'sess-c',
+    kind: 'terminal',
+    agent: 'codex',
+    state: 'done' as const,
+    worktreeId: '4f46da3e-7857-4a30-9a42-6f26096c1119::/home/dev/old',
+    workspace: '老任务',
+    title: '已经跑完的',
+    updatedAt: 7_000
   }
 ]
 
-const agents = [
+const remoteAgents = [
   {
-    terminalId: 'term-a',
-    title: 'orca维护',
-    agent: 'doubao',
+    orcaSessionId: 'sess-z',
+    kind: 'chat',
+    agent: 'kimi',
     state: 'working' as const,
-    stateStartedAt: 1_000,
-    sessionId: 'sess-a',
-    task: null
-  },
-  {
-    terminalId: 'term-b',
-    title: '回归测试',
-    agent: 'claude',
-    state: 'blocked' as const,
-    stateStartedAt: 2_000,
-    sessionId: 'sess-b',
-    task: null
-  },
-  {
-    terminalId: 'term-c',
-    title: '已经跑完的',
-    agent: 'codex',
-    state: 'done' as const,
-    stateStartedAt: 3_000,
-    sessionId: 'sess-c',
-    task: null
+    worktreeId: 'folder:63ceb975-da5b-4fc5-9f7b-dee687c2f036',
+    workspace: 'esp',
+    title: '远程会话',
+    updatedAt: 9_500
   }
 ]
+
+/** 假 CLI：按 --environment 决定回哪台机器的数据，顺带记一下被调过什么。 */
+function fakeCli(options: { fail?: string } = {}) {
+  const calls: string[][] = []
+  const runner = async (args: string[]): Promise<string> => {
+    calls.push(args)
+    const selectorAt = args.indexOf('--environment')
+    const selector = selectorAt >= 0 ? args[selectorAt + 1] : null
+    if (args[0] === 'environment') {
+      return JSON.stringify({
+        ok: true,
+        result: {
+          environments: [
+            { id: '303796c1-33a2-4301-ad47-3f64e8fdde1b', name: '10.10.11.101' },
+            { id: '4d3f7e57-1472-4e85-b4f1-b3e90254055c', name: '10.10.11.102' }
+          ]
+        }
+      })
+    }
+    if (selector && selector === options.fail) {
+      return JSON.stringify({ ok: false, error: { code: 'unreachable', message: '连不上' } })
+    }
+    if (selector === '10.10.11.101') {
+      return JSON.stringify({ ok: true, result: { agents: remoteAgents, truncated: false } })
+    }
+    if (selector === '10.10.11.102') {
+      return JSON.stringify({ ok: true, result: { agents: [], truncated: false } })
+    }
+    // 本机：顺带点名还连着哪些主机。
+    return JSON.stringify({
+      ok: true,
+      result: {
+        agents: localAgents,
+        truncated: false,
+        hostScope: {
+          hostIds: ['local'],
+          omittedHostIds: [REMOTE_A, REMOTE_B],
+          omittedHostSelectors: [
+            { hostId: REMOTE_A, selector: '--environment 10.10.11.101' },
+            { hostId: REMOTE_B, selector: '--environment 10.10.11.102' }
+          ]
+        }
+      }
+    })
+  }
+  return { runner, calls }
+}
 
 function hostOptions() {
   return {
     capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'storage:own', 'settings:own', 'notifications:show'],
     results: {
-      'workspace.list': { workspaces, truncated: false },
-      'agents.list': { agents },
+      'agents.list': {
+        agents: [
+          {
+            terminalId: 'term-a',
+            title: 'orca维护',
+            agent: 'kimi',
+            state: 'working',
+            stateStartedAt: 9_000,
+            sessionId: 'sess-a',
+            task: null
+          }
+        ]
+      },
       'terminal.focus': { focused: true },
       'workspace.open': { opened: true },
       'settings.get': { settings: {} },
@@ -73,38 +145,13 @@ function hostOptions() {
 
 test('buildSnapshot 只算进行中的会话，按主机分组，本机排第一', () => {
   const snapshot = buildSnapshot({
-    workspaces: [
-      ...workspaces,
-      {
-        id: 'remote-1',
-        kind: 'worktree' as const,
-        name: '任务队列',
-        path: '/home/dev/tasks',
-        branch: 'feature/queue',
-        hostId: 'runtime:a00cbfe0-5cb3-49b0-b921-a666b067d8b9',
-        status: { state: 'working', unread: false, terminalCount: 2, lastActivityAt: 1 }
-      }
+    hosts: [
+      { hostId: 'local', selector: null, agents: localAgents, online: true },
+      { hostId: REMOTE_A, selector: '10.10.11.101', agents: remoteAgents, online: true },
+      { hostId: REMOTE_B, selector: '10.10.11.102', agents: [], online: true }
     ],
-    agentsByWorkspace: new Map([
-      ['local-1', agents],
-      [
-        'remote-1',
-        [
-          {
-            terminalId: 'term-z',
-            title: '远程会话',
-            agent: 'kimi',
-            state: 'waiting' as const,
-            stateStartedAt: 4_000,
-            sessionId: 'sess-z',
-            task: null
-          }
-        ]
-      ]
-    ]),
     aliases: new Map(),
-    environmentNames: new Map([['a00cbfe0-5cb3-49b0-b921-a666b067d8b9', '10.10.10.33']]),
-    truncated: false,
+    environmentNames: new Map([['303796c1-33a2-4301-ad47-3f64e8fdde1b', '10.10.11.101']]),
     now: 10_000
   })
 
@@ -112,24 +159,74 @@ test('buildSnapshot 只算进行中的会话，按主机分组，本机排第一
     snapshot.groups.map((group) => [group.hostId, group.label, group.sessions.length]),
     [
       ['local', '本机', 2],
-      ['runtime:a00cbfe0-5cb3-49b0-b921-a666b067d8b9', '10.10.10.33', 1]
+      [REMOTE_A, '10.10.11.101', 1],
+      [REMOTE_B, '10.10.11.102', 0]
     ]
   )
-  // done 的不算，blocked 算进行中也要计数到"等人"。
+  // done 的不算；blocked 算进行中并计入「等人」。
   assert.equal(snapshot.total, 3)
-  assert.equal(snapshot.attention, 2)
+  assert.equal(snapshot.attention, 1)
+  assert.equal(snapshot.partial, false)
+  // 等人处理的排前面。
   assert.deepEqual(
     snapshot.groups[0].sessions.map((row) => row.title),
     ['回归测试', 'orca维护']
   )
 })
 
-test('hostLabel 认别名、环境名，最后才退回 id', () => {
+test('连不上的主机保留上一轮会话，并标记 partial', () => {
+  const snapshot = buildSnapshot({
+    hosts: [
+      { hostId: 'local', selector: null, agents: localAgents, online: true },
+      { hostId: REMOTE_A, selector: '10.10.11.101', agents: remoteAgents, online: false }
+    ],
+    aliases: new Map(),
+    environmentNames: new Map(),
+    now: 10_000
+  })
+  assert.equal(snapshot.partial, true)
+  assert.equal(snapshot.groups[1].online, false)
+  assert.equal(snapshot.groups[1].sessions.length, 1)
+  const items = buildStatusItems(snapshot, { running: 'success', attention: 'warning', idle: 'neutral' })
+  assert.equal(items[2].text, '10.10.11.101: 连不上')
+})
+
+test('hostLabel 认别名、环境名、连接地址，最后才退回 id', () => {
   const aliases = parseAliases('ssh-1795065428504-5ldgbt=debian12\n# 注释行\n坏行')
   assert.equal(hostLabel('local', aliases, new Map()), '本机')
   assert.equal(hostLabel('ssh:1795065428504-5ldgbt', aliases, new Map()), 'debian12')
-  assert.equal(hostLabel('runtime:abc', new Map(), new Map([['abc', '10.10.11.101']])), '10.10.11.101')
+  assert.equal(hostLabel(REMOTE_A, new Map(), new Map([['303796c1-33a2-4301-ad47-3f64e8fdde1b', '101机']])), '101机')
+  assert.equal(hostLabel(REMOTE_A, new Map(), new Map(), '10.10.11.101'), '10.10.11.101')
   assert.equal(hostLabel('ssh:1795065428504-9zzz11', new Map(), new Map()), '9zzz11')
+  assert.equal(
+    hostLabel(REMOTE_A, parseAliases('303796c1-33a2-4301-ad47-3f64e8fdde1b=构建机'), new Map(), '10.10.11.101'),
+    '构建机'
+  )
+})
+
+test('parseHostScope 从本机输出里认出其它主机与各自的 --environment 值', () => {
+  const hosts = parseHostScope({
+    ok: true,
+    result: {
+      hostScope: {
+        hostIds: ['local'],
+        omittedHostIds: [REMOTE_A, 'runtime:no-selector'],
+        omittedHostSelectors: [{ hostId: REMOTE_A, selector: '--environment 10.10.11.101' }]
+      }
+    }
+  })
+  assert.deepEqual(hosts, [
+    { hostId: REMOTE_A, selector: '10.10.11.101' },
+    { hostId: 'runtime:no-selector', selector: 'no-selector' }
+  ])
+  assert.deepEqual(parseHostScope({ ok: true, result: {} }), [])
+})
+
+test('workspaceIdOf 把 CLI 的 worktreeId 换成 workspace.open 认的 id', () => {
+  assert.equal(workspaceIdOf('folder:abc'), 'folder:abc')
+  assert.equal(workspaceIdOf('id:abc::/p'), 'id:abc::/p')
+  assert.equal(workspaceIdOf('abc::/home/dev/tasks'), 'id:abc::/home/dev/tasks')
+  assert.equal(workspaceIdOf(''), '')
 })
 
 test('locateCli 从可执行文件推 CLI 入口', () => {
@@ -140,83 +237,85 @@ test('locateCli 从可执行文件推 CLI 入口', () => {
   assert.equal(locateCli('/opt/Orca/orca-ide', () => false), null)
 })
 
-test('状态栏按时报到总数，点会话能聚焦终端', async () => {
+test('worker 汇总本机与远端会话，写进状态栏', async () => {
+  const { runner, calls } = fakeCli()
+  setCliRunner(runner)
   const host = mockHost(hostOptions())
-  const worker = await mountWorker(main, {
-    host,
-    events: ['agent.status.changed'],
-    commands: [
-      'sessions.open',
-      'sessions.open.host1',
-      'sessions.open.host2',
-      'sessions.open.host3',
-      'sessions.open.host4',
-      'sessions.open.host5',
-      'sessions.open.host6',
-      'sessions.open.host7',
-      'sessions.refresh'
-    ]
-  })
+  const worker = await mountWorker(main, { host, events: ['agent.status.changed'], commands: COMMANDS })
 
   const answer = await worker.request('sessions.snapshot')
-  assert.equal(answer.snapshot?.total, 2)
-  assert.equal(answer.focusHost, '')
+  assert.equal(answer.snapshot?.total, 3)
+  // 本机 + 两台远端都要跑过 CLI。
+  assert.ok(calls.some((args) => args[0] === 'agent' && !args.includes('--environment')))
+  assert.ok(calls.some((args) => args.includes('10.10.11.101')))
+  assert.ok(calls.some((args) => args.includes('10.10.11.102')))
 
   const updates = host
     .callsOf('statusBar.update')
     .map((params) => params as { id: string; text?: string; visible?: boolean })
-  const total = updates.find((update) => update.id === 'total')
-  assert.equal(total?.text, '进行中: 2')
-  const firstHost = updates.find((update) => update.id === 'host-1')
-  assert.equal(firstHost?.text, '本机: 2')
-  // 没占到槽位的主机项要藏起来。
-  assert.equal(updates.find((update) => update.id === 'host-2')?.visible, false)
-
-  const focused = await worker.request('session.focus', { terminalId: 'term-a', workspaceId: 'local-1' })
-  assert.deepEqual(focused, { focused: true, via: 'terminal' })
-  assert.deepEqual(host.callsOf('terminal.focus').at(-1), { terminalId: 'term-a' })
-
-  // 没有 terminalId 时退回打开工作区。
-  const viaWorkspace = await worker.request('session.focus', { terminalId: null, workspaceId: 'local-1' })
-  assert.deepEqual(viaWorkspace, { focused: true, via: 'workspace' })
+  assert.equal(updates.find((update) => update.id === 'total')?.text, '进行中: 3')
+  assert.equal(updates.find((update) => update.id === 'host-1')?.text, '本机: 2')
+  assert.equal(updates.find((update) => update.id === 'host-2')?.text, '10.10.11.101: 1')
+  assert.equal(updates.find((update) => update.id === 'host-3')?.text, '10.10.11.102: 0')
+  assert.equal(updates.find((update) => update.id === 'host-4')?.visible, false)
 
   assert.deepEqual(worker.refusals, [])
+  setCliRunner(null)
   await worker.deactivate()
 })
+
+test('点会话：本机落到终端，远程打开工作区', async () => {
+  const { runner } = fakeCli()
+  setCliRunner(runner)
+  const host = mockHost(hostOptions())
+  const worker = await mountWorker(main, { host, events: ['agent.status.changed'], commands: COMMANDS })
+  await worker.request('sessions.snapshot')
+
+  const local = await worker.request('session.focus', {
+    hostId: 'local',
+    workspaceId: 'id:4f46da3e-7857-4a30-9a42-6f26096c1119::/home/dev/tasks',
+    orcaSessionId: 'sess-a'
+  })
+  assert.deepEqual(local, { focused: true, via: 'terminal' })
+  assert.deepEqual(host.callsOf('terminal.focus').at(-1), { terminalId: 'term-a' })
+
+  const remote = await worker.request('session.focus', {
+    hostId: REMOTE_A,
+    workspaceId: 'folder:63ceb975-da5b-4fc5-9f7b-dee687c2f036',
+    orcaSessionId: 'sess-z'
+  })
+  assert.deepEqual(remote, { focused: true, via: 'workspace' })
+  assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'folder:63ceb975-da5b-4fc5-9f7b-dee687c2f036' })
+
+  setCliRunner(null)
+  await worker.deactivate()
+})
+
+test('某台远端连不上时，状态栏写「连不上」而不是掉成 0', async () => {
+  const { runner } = fakeCli({ fail: '10.10.11.102' })
+  setCliRunner(runner)
+  const host = mockHost(hostOptions())
+  const worker = await mountWorker(main, { host, events: ['agent.status.changed'], commands: COMMANDS })
+  await worker.request('sessions.snapshot')
+
+  const updates = host
+    .callsOf('statusBar.update')
+    .map((params) => params as { id: string; text?: string; tone?: string })
+  const offline = updates.filter((update) => update.id === 'host-3').at(-1)
+  assert.equal(offline?.text, '10.10.11.102: 连不上')
+
+  setCliRunner(null)
+  await worker.deactivate()
+})
+
 function sampleSnapshot() {
   return buildSnapshot({
-    workspaces: [
-      ...workspaces,
-      {
-        id: 'remote-1',
-        kind: 'worktree' as const,
-        name: '任务队列',
-        path: '/home/dev/tasks',
-        branch: 'feature/queue',
-        hostId: 'runtime:abc',
-        status: { state: 'working', unread: false, terminalCount: 2, lastActivityAt: 1 }
-      }
+    hosts: [
+      { hostId: 'local', selector: null, agents: localAgents, online: true },
+      { hostId: REMOTE_A, selector: '10.10.11.101', agents: remoteAgents, online: true }
     ],
-    agentsByWorkspace: new Map([
-      ['local-1', agents],
-      [
-        'remote-1',
-        [
-          {
-            terminalId: 'term-z',
-            title: '远程会话',
-            agent: 'kimi',
-            state: 'working' as const,
-            stateStartedAt: 4_000,
-            sessionId: 'sess-z',
-            task: null
-          }
-        ]
-      ]
-    ]),
     aliases: new Map(),
-    environmentNames: new Map([['abc', '10.10.11.101']]),
-    truncated: false,
+    environmentNames: new Map([['303796c1-33a2-4301-ad47-3f64e8fdde1b', '10.10.11.101']]),
     now: 10_000
   })
 }
@@ -238,17 +337,17 @@ test('状态栏用「主机名: 数量」，并按三档颜色取色', () => {
   assert.equal(items[2].tone, 'success')
 })
 
-test('悬浮提示按主机分组列出会话标题与状态', () => {
+test('悬浮提示按主机分组列出会话标题、状态与最后活动', () => {
   const snapshot = sampleSnapshot()
   const all = buildTooltip(snapshot)
   const lines = all.split('\n')
   assert.equal(lines[0], '进行中 3 个（1 个等人处理）')
   assert.ok(lines.includes('本机: 2'), '要带上主机名和数量')
-  assert.ok(lines.some((line) => line.includes('orca维护 · 在跑 不到 1 分钟')), '要带标题、状态与时长')
+  assert.ok(lines.some((line) => line.includes('orca维护 · 在跑 · 不到 1 分钟没动')), '要带标题、状态与时长')
   assert.ok(lines.some((line) => line.includes('远程会话 · 在跑')))
   assert.equal(lines.at(-1), '点击打开会话列表')
 
-  const onlyRemote = buildTooltip(snapshot, 'runtime:abc')
+  const onlyRemote = buildTooltip(snapshot, REMOTE_A)
   assert.equal(onlyRemote.split('\n')[0], '10.10.11.101: 1 个进行中')
   assert.ok(!onlyRemote.includes('orca维护'), '单主机的提示不该串到别的主机')
 })
@@ -262,12 +361,13 @@ test('formatElapsed 按分钟取整，超过一小时给小时加分钟', () => 
 
 test('连着的主机就算没有会话也要占一格：名称: 0', () => {
   const snapshot = buildSnapshot({
-    workspaces,
-    agentsByWorkspace: new Map([['local-1', agents]]),
+    hosts: [
+      { hostId: 'local', selector: null, agents: localAgents, online: true },
+      { hostId: REMOTE_A, selector: '10.10.11.101', agents: [], online: true },
+      { hostId: 'runtime:abc', selector: '10.10.11.103', agents: [], online: true }
+    ],
     aliases: new Map(),
-    environmentNames: new Map([['abc', '10.10.11.101']]),
-    knownHostIds: ['local', 'runtime:abc', 'runtime:def'],
-    truncated: false,
+    environmentNames: new Map([['303796c1-33a2-4301-ad47-3f64e8fdde1b', '10.10.11.101']]),
     now: 10_000
   })
 
@@ -276,7 +376,7 @@ test('连着的主机就算没有会话也要占一格：名称: 0', () => {
     [
       ['本机', 2],
       ['10.10.11.101', 0],
-      ['def', 0]
+      ['10.10.11.103', 0]
     ]
   )
   const items = buildStatusItems(snapshot, { running: 'success', attention: 'warning', idle: 'neutral' })
@@ -286,7 +386,7 @@ test('连着的主机就算没有会话也要占一格：名称: 0', () => {
       ['total', '进行中: 2', true, 'warning'],
       ['host-1', '本机: 2', true, 'warning'],
       ['host-2', '10.10.11.101: 0', true, 'neutral'],
-      ['host-3', 'def: 0', true, 'neutral']
+      ['host-3', '10.10.11.103: 0', true, 'neutral']
     ]
   )
   const hover = buildTooltip(snapshot)
@@ -295,12 +395,12 @@ test('连着的主机就算没有会话也要占一格：名称: 0', () => {
 
 test('单台主机的颜色可以自己定，优先于状态色', () => {
   const snapshot = buildSnapshot({
-    workspaces,
-    agentsByWorkspace: new Map([['local-1', agents]]),
+    hosts: [
+      { hostId: 'local', selector: null, agents: localAgents, online: true },
+      { hostId: REMOTE_A, selector: '10.10.11.101', agents: [], online: true }
+    ],
     aliases: new Map(),
-    environmentNames: new Map([['abc', '10.10.11.101']]),
-    knownHostIds: ['local', 'runtime:abc'],
-    truncated: false,
+    environmentNames: new Map([['303796c1-33a2-4301-ad47-3f64e8fdde1b', '10.10.11.101']]),
     now: 10_000
   })
   const tones = { running: 'success', attention: 'warning', idle: 'neutral' } as const
