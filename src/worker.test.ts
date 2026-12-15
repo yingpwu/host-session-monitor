@@ -229,6 +229,20 @@ test('hostLabel 认别名、环境名、连接地址，最后才退回 id', () =
   )
 })
 
+test('面板里改过的名字优先于别名和环境名', () => {
+  const renames = new Map([
+    ['local', '我的 Windows'],
+    [REMOTE_A, '构建机']
+  ])
+  assert.equal(hostLabel('local', new Map(), new Map(), null, renames), '我的 Windows')
+  assert.equal(hostLabel(REMOTE_A, parseAliases('303796c1-33a2-4301-ad47-3f64e8fdde1b=旧别名'), new Map(), null, renames), '构建机')
+  // 没改过的主机照旧走别名 / 环境名。
+  assert.equal(
+    hostLabel(REMOTE_B, new Map(), new Map([[REMOTE_B.replace('runtime:', ''), '102']]), null, renames),
+    '102'
+  )
+})
+
 test('hostsFromList 只留本机与已配对的远程 Orca，跳过 SSH 主机', () => {
   const targets = hostsFromList([
     { kind: 'local', id: 'local', selector: '--host local', machineName: 'AI9-365', platform: 'win32' },
@@ -294,9 +308,9 @@ test('worker 汇总本机与远端会话，写进状态栏', async () => {
   const updates = host
     .callsOf('statusBar.update')
     .map((params) => params as { id: string; text?: string; visible?: boolean })
-  assert.equal(updates.find((update) => update.id === 'total')?.text, '会话 4 (3 进行中)')
-  assert.equal(updates.find((update) => update.id === 'host-1')?.text, '本机: 3 (2 进行中)')
-  assert.equal(updates.find((update) => update.id === 'host-2')?.text, '10.10.11.101: 1 (1 进行中)')
+  assert.equal(updates.find((update) => update.id === 'total')?.text, '会话 4 (3)')
+  assert.equal(updates.find((update) => update.id === 'host-1')?.text, '本机: 3 (2)')
+  assert.equal(updates.find((update) => update.id === 'host-2')?.text, '10.10.11.101: 1 (1)')
   assert.equal(updates.find((update) => update.id === 'host-3')?.text, '10.10.11.102: 0')
   assert.equal(updates.find((update) => update.id === 'host-4')?.visible, false)
 
@@ -327,6 +341,27 @@ test('点会话：本机落到终端，远程打开工作区', async () => {
   })
   assert.deepEqual(remote, { focused: true, via: 'workspace' })
   assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'folder:63ceb975-da5b-4fc5-9f7b-dee687c2f036' })
+
+  setCliRunner(null)
+  await worker.deactivate()
+})
+
+test('面板里改名：状态栏跟着换名字，并写进插件自己的 storage', async () => {
+  const { runner } = fakeCli()
+  setCliRunner(runner)
+  const host = mockHost({ ...hostOptions(), storage: {} })
+  const worker = await mountWorker(main, { host, events: ['agent.status.changed'], commands: COMMANDS })
+  await worker.request('sessions.snapshot')
+
+  const renamed = await worker.request('host.rename', { hostId: 'local', label: '我的 Windows' })
+  assert.equal(renamed.snapshot?.groups[0].label, '我的 Windows')
+  const updates = host.callsOf('statusBar.update').map((params) => params as { id: string; text?: string })
+  assert.equal(updates.filter((update) => update.id === 'host-1').at(-1)?.text, '我的 Windows: 3 (2)')
+  assert.deepEqual(host.callsOf('storage.set').at(-1), { key: 'hostNames', value: { local: '我的 Windows' } })
+
+  // 清空名字就回到默认。
+  const reset = await worker.request('host.rename', { hostId: 'local', label: '' })
+  assert.equal(reset.snapshot?.groups[0].label, '本机')
 
   setCliRunner(null)
   await worker.deactivate()
@@ -367,9 +402,9 @@ test('状态栏用「主机名: 数量」，并按三档颜色取色', () => {
   assert.deepEqual(
     items.slice(0, 3).map((item) => [item.id, item.text]),
     [
-      ['total', '会话 4 (3 进行中)'],
-      ['host-1', '本机: 3 (2 进行中)'],
-      ['host-2', '10.10.11.101: 1 (1 进行中)']
+      ['total', '会话 4 (3)'],
+      ['host-1', '本机: 3 (2)'],
+      ['host-2', '10.10.11.101: 1 (1)']
     ]
   )
   // 有人等人处理时，总数项用第二档颜色；主机项跟着自己的会话状态走。
@@ -424,8 +459,8 @@ test('连着的主机就算没有会话也要占一格：名称: 0', () => {
   assert.deepEqual(
     items.slice(0, 4).map((item) => [item.id, item.text, item.visible, item.tone]),
     [
-      ['total', '会话 3 (2 进行中)', true, 'warning'],
-      ['host-1', '本机: 3 (2 进行中)', true, 'warning'],
+      ['total', '会话 3 (2)', true, 'warning'],
+      ['host-1', '本机: 3 (2)', true, 'warning'],
       ['host-2', '10.10.11.101: 0', true, 'neutral'],
       ['host-3', '10.10.11.103: 0', true, 'neutral']
     ]
@@ -455,8 +490,8 @@ test('单台主机的颜色可以自己定，优先于状态色', () => {
   assert.deepEqual(
     items.slice(0, 3).map((item) => [item.id, item.text, item.tone]),
     [
-      ['total', '会话 3 (2 进行中)', 'warning'],
-      ['host-1', '本机: 3 (2 进行中)', 'warning'],
+      ['total', '会话 3 (2)', 'warning'],
+      ['host-1', '本机: 3 (2)', 'warning'],
       ['host-2', '10.10.11.101: 0', 'success']
     ]
   )

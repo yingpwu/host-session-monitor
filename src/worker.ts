@@ -19,6 +19,7 @@ import type { AgentState, HostGroup, SessionRow, Snapshot } from './protocol'
 const PLUGIN_ID = 'host-session-monitor'
 const PANEL_ID = 'host-session-monitor'
 const FOCUS_KEY = 'focusHost'
+const RENAMES_KEY = 'hostNames'
 const HOST_SLOTS = 7
 const HOST_ITEM_IDS = Array.from({ length: HOST_SLOTS }, (_, i) => `host-${i + 1}`)
 const FALLBACK_PLUGIN_KEY = `local.${PLUGIN_ID}`
@@ -108,9 +109,13 @@ export function hostLabel(
   hostId: string,
   aliases: Map<string, string>,
   environmentNames: Map<string, string>,
-  selector: string | null = null
+  selector: string | null = null,
+  renames: Map<string, string> = new Map()
 ): string {
-  if (hostId === 'local') return '本机'
+  // 面板里改过的名字最优先，其次设置里的别名，再次 Orca 自己给的名字。
+  const renamed = renames.get(hostId)
+  if (renamed) return renamed
+  if (hostId === 'local') return renames.get('local') || '本机'
   const bare = hostId.replace(/^runtime:/, '').replace(/^environment:/, '')
   const alias = aliases.get(hostId) ?? aliases.get(bare) ?? aliases.get(hostCore(hostId))
   if (alias) return alias
@@ -192,6 +197,8 @@ type BuildInput = {
   hosts: HostFetch[]
   aliases: Map<string, string>
   environmentNames: Map<string, string>
+  /** 面板里给主机改的名字，优先级最高。 */
+  renames?: Map<string, string>
   now: number
 }
 
@@ -203,7 +210,7 @@ export function buildSnapshot(input: BuildInput): Snapshot {
     if (!host.online) partial = true
     const group: HostGroup = {
       hostId: host.hostId,
-      label: hostLabel(host.hostId, input.aliases, input.environmentNames, host.selector),
+      label: hostLabel(host.hostId, input.aliases, input.environmentNames, host.selector, input.renames),
       online: host.online,
       sessions: [],
       working: 0,
@@ -473,7 +480,7 @@ export function buildStatusItems(
   const items: StatusItem[] = [
     {
       id: 'total',
-      text: `会话 ${snapshot.total}${snapshot.active > 0 ? ` (${snapshot.active} 进行中)` : ''}`,
+      text: `会话 ${snapshot.total}${snapshot.active > 0 ? ` (${snapshot.active})` : ''}`,
       tone: snapshot.attention > 0 ? tones.attention : snapshot.active > 0 ? tones.running : tones.idle,
       tooltip: buildTooltip(snapshot),
       visible: true
@@ -497,7 +504,7 @@ export function buildStatusItems(
     items.push({
       id: HOST_ITEM_IDS[index],
       text: group.online
-        ? `${group.label}: ${group.sessions.length}${active > 0 ? ` (${active} 进行中)` : ''}`
+        ? `${group.label}: ${group.sessions.length}${active > 0 ? ` (${active})` : ''}`
         : `${group.label}: 连不上`,
       tone: hostTone(perHost, group.hostId, group.label) ?? stateTone,
       tooltip: group.online ? buildTooltip(snapshot, group.hostId) : `${group.label} 现在连不上，数字是上一轮的`,
@@ -528,6 +535,8 @@ function createRuntime(orca: OrcaWorkerApi) {
   let again = false
   let debounce: ReturnType<typeof setTimeout> | null = null
   let aliases = new Map<string, string>()
+  /** 面板里改过的主机名（hostId → 名字），存在插件自己的 storage 里。 */
+  let renames = new Map<string, string>()
   let tones: Tones = { ...DEFAULT_TONES }
   let hostTones = new Map<string, Tone>()
   let pluginKey: string | null = null
@@ -588,6 +597,44 @@ function createRuntime(orca: OrcaWorkerApi) {
     }
   }
 
+  async function loadRenames(): Promise<void> {
+    try {
+      const raw = await orca.storage.get(RENAMES_KEY)
+      const next = new Map<string, string>()
+      if (raw && typeof raw === 'object') {
+        for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+          if (typeof value === 'string' && value.trim()) next.set(key, value.trim())
+        }
+      }
+      renames = next
+    } catch (error) {
+      log(`读自定义主机名失败：${String(error)}`)
+    }
+  }
+
+  /** 面板里给主机改名；名字为空就恢复默认。 */
+  async function renameHost(input: { hostId: string; label: string }): Promise<{ snapshot: Snapshot | null }> {
+    const hostId = String(input?.hostId ?? '')
+    if (!hostId) return { snapshot }
+    const label = String(input?.label ?? '')
+      .trim()
+      .slice(0, 24)
+    const next = new Map(renames)
+    if (label) next.set(hostId, label)
+    else next.delete(hostId)
+    renames = next
+    try {
+      const record: Record<string, string> = {}
+      for (const [key, value] of next) record[key] = value
+      await orca.storage.set(RENAMES_KEY, record)
+    } catch (error) {
+      log(`保存自定义主机名失败：${String(error)}`)
+    }
+    lastStatus = ''
+    await refresh('重命名主机')
+    return { snapshot }
+  }
+
   async function scan(): Promise<Snapshot> {
     if (Date.now() - namesReadAt > 300_000) {
       names = await environmentNames()
@@ -621,7 +668,7 @@ function createRuntime(orca: OrcaWorkerApi) {
     lastByHost.clear()
     for (const host of hosts) lastByHost.set(host.hostId, host)
 
-    return buildSnapshot({ hosts, aliases, environmentNames: names, now: Date.now() })
+    return buildSnapshot({ hosts, aliases, environmentNames: names, renames, now: Date.now() })
   }
 
   async function applyStatusBar(next: Snapshot): Promise<void> {
@@ -801,6 +848,7 @@ function createRuntime(orca: OrcaWorkerApi) {
     return answer()
   })
   orca.panels.handle('session.focus', async (input) => focusSession(input))
+  orca.panels.handle('host.rename', async (input) => renameHost(input))
 
   orca.commands.register('sessions.open', async () => {
     await openPanel(null)
@@ -836,6 +884,7 @@ function createRuntime(orca: OrcaWorkerApi) {
 
   async function begin(): Promise<void> {
     await loadSettings()
+    await loadRenames()
     await refresh('启动')
     schedule()
   }

@@ -61,6 +61,11 @@ declare module 'orca' {
     'sessions.snapshot': { output: SnapshotAnswer }
     /** 面板点刷新。 */
     'sessions.refresh': { output: SnapshotAnswer }
+    /** 给一台主机改名（空名字恢复默认）。 */
+    'host.rename': {
+      input: { hostId: string; label: string }
+      output: { snapshot: Snapshot | null }
+    }
     /** 点会话标题：让 Orca 跳到那个会话。 */
     'session.focus': {
       input: { hostId: string; workspaceId: string; orcaSessionId: string }

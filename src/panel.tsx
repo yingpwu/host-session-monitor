@@ -7,6 +7,7 @@ import {
   EmptyState,
   Heading,
   IconButton,
+  Input,
   List,
   ListItem,
   plugin,
@@ -30,6 +31,9 @@ const focusHost = atom('')
 const busyKey = atom<string | null>(null)
 /** 出错时的提示。 */
 const errorText = atom<string | null>(null)
+/** 正在改名的主机与输入框里的字。 */
+const renameHostId = atom<string | null>(null)
+const renameText = atom('')
 /** 只看进行中的（已结束的收起来）。 */
 const onlyActive = atom(false)
 /** 不是错误、但值得说一句的提示。 */
@@ -83,6 +87,18 @@ async function jump(row: SessionRow): Promise<void> {
   }
 }
 
+async function saveName(hostId: string): Promise<void> {
+  set(errorText, null)
+  try {
+    const answer = await plugin.request('host.rename', { hostId, label: read(renameText) })
+    if (answer.snapshot) set(snapshot, answer.snapshot)
+    set(renameHostId, null)
+    set(renameText, '')
+  } catch (error) {
+    set(errorText, `改名失败：${reason(error)}`)
+  }
+}
+
 /** 打开面板时跑一次；订阅到 ctx.subscriptions 的东西随面板关闭一起结束。 */
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
@@ -105,6 +121,8 @@ export default function Panel() {
   const focus = read(focusHost)
   const busy = read(busyKey)
   const activeOnly = read(onlyActive)
+  const renaming = read(renameHostId)
+  const renameValue = read(renameText)
   const error = read(errorText)
   const notice = read(noticeText)
 
@@ -194,20 +212,52 @@ export default function Panel() {
         />
       ) : null}
 
-      {groups
-        .filter((group) => group.sessions.length > 0)
-        .map((group) => (
-          <Stack key={group.hostId} gap="xs">
-            <Row justify="between" align="center">
+      {groups.map((group) => (
+        <Stack key={group.hostId} gap="xs">
+          <Row justify="between" align="center">
+            <Row gap="xs" align="center">
               <Text weight="semibold" size="sm">
                 {group.label}
               </Text>
-              <Text muted size="xs">
-                {group.online
-                  ? `${group.sessions.length} 个${group.working + group.attention > 0 ? ` · ${group.working + group.attention} 进行中` : ''}`
-                  : '连不上'}
-              </Text>
+              <IconButton
+                icon="edit"
+                label="给这台主机改名"
+                size="xs"
+                tooltip="改个名字，只影响这里和状态栏"
+                onPress={() => {
+                  set(renameHostId, group.hostId)
+                  set(renameText, group.label)
+                }}
+              />
             </Row>
+            <Text muted size="xs">
+              {group.online
+                ? `${group.sessions.length} 个${group.working + group.attention > 0 ? ` · ${group.working + group.attention} 进行中` : ''}`
+                : '连不上'}
+            </Text>
+          </Row>
+
+          {renaming === group.hostId ? (
+            <Row gap="xs" align="end">
+              <Input
+                label="主机名称"
+                labelHidden
+                value={renameValue}
+                placeholder={group.label}
+                maxLength={24}
+                onChange={(value) => set(renameText, value)}
+                onSubmit={() => void saveName(group.hostId)}
+              />
+              <Button size="xs" onPress={() => void saveName(group.hostId)}>
+                保存
+              </Button>
+              <Button size="xs" variant="ghost" onPress={() => set(renameHostId, null)}>
+                取消
+              </Button>
+            </Row>
+          ) : null}
+
+          {group.sessions.length > 0 ? (
             <List>
               {group.sessions.map((row) => (
                 <ListItem
@@ -231,9 +281,14 @@ export default function Panel() {
                 </ListItem>
               ))}
             </List>
-            <Separator />
-          </Stack>
-        ))}
+          ) : (
+            <Text muted size="xs">
+              {group.online ? '这台机器上还没有会话。' : '连不上，先看不到它的会话。'}
+            </Text>
+          )}
+          <Separator />
+        </Stack>
+      ))}
 
       {offline.length > 0 ? (
         <Text muted size="xs">
