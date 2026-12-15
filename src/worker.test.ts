@@ -11,7 +11,8 @@ import {
   formatElapsed,
   hostLabel,
   locateCli,
-  parseAliases
+  parseAliases,
+  parseHostTones
 } from './worker'
 
 const workspaces = [
@@ -290,4 +291,38 @@ test('连着的主机就算没有会话也要占一格：名称: 0', () => {
   )
   const hover = buildTooltip(snapshot)
   assert.ok(hover.includes('10.10.11.101: 0'), '没会话的主机也要出现在悬停清单里')
+})
+
+test('单台主机的颜色可以自己定，优先于状态色', () => {
+  const snapshot = buildSnapshot({
+    workspaces,
+    agentsByWorkspace: new Map([['local-1', agents]]),
+    aliases: new Map(),
+    environmentNames: new Map([['abc', '10.10.11.101']]),
+    knownHostIds: ['local', 'runtime:abc'],
+    truncated: false,
+    now: 10_000
+  })
+  const tones = { running: 'success', attention: 'warning', idle: 'neutral' } as const
+  const perHost = parseHostTones('本机=橙\n# 注释\n10.10.11.101=绿\n坏行\nruntime:zzz=紫')
+  assert.deepEqual([...perHost.entries()], [
+    ['本机', 'warning'],
+    ['10.10.11.101', 'success']
+  ])
+
+  const items = buildStatusItems(snapshot, tones, perHost)
+  assert.deepEqual(
+    items.slice(0, 3).map((item) => [item.id, item.text, item.tone]),
+    [
+      ['total', '进行中: 2', 'warning'],
+      ['host-1', '本机: 2', 'warning'],
+      ['host-2', '10.10.11.101: 0', 'success']
+    ]
+  )
+
+  // 英文色名与 hostId 也认，runtime: 前缀可省。
+  assert.deepEqual([...parseHostTones('local=红\nabc=danger').entries()], [
+    ['local', 'danger'],
+    ['abc', 'danger']
+  ])
 })

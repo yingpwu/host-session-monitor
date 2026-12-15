@@ -271,6 +271,37 @@ export const DEFAULT_TONES: Tones = { running: 'success', attention: 'warning', 
 
 const TONES: Tone[] = ['neutral', 'accent', 'success', 'warning', 'danger']
 
+const TONE_WORDS: Record<string, Tone> = {
+  亮白: 'accent',
+  绿: 'success',
+  橙色: 'warning',
+  橙: 'warning',
+  红: 'danger',
+  灰: 'neutral',
+  accent: 'accent',
+  success: 'success',
+  warning: 'warning',
+  danger: 'danger',
+  neutral: 'neutral'
+}
+
+/** 每行一个 `主机=颜色`；主机可写显示名或 hostId，颜色可写中文或英文色名。 */
+export function parseHostTones(text: unknown): Map<string, Tone> {
+  const tones = new Map<string, Tone>()
+  if (typeof text !== 'string') return tones
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const cut = line.lastIndexOf('=')
+    if (cut <= 0) continue
+    const key = line.slice(0, cut).trim()
+    const word = line.slice(cut + 1).trim().toLowerCase()
+    const tone = TONE_WORDS[word] ?? TONE_WORDS[line.slice(cut + 1).trim()]
+    if (key && tone) tones.set(key.toLowerCase(), tone)
+  }
+  return tones
+}
+
 export function parseTone(value: unknown, fallback: Tone): Tone {
   return typeof value === 'string' && (TONES as string[]).includes(value) ? (value as Tone) : fallback
 }
@@ -336,7 +367,19 @@ export type StatusItem = {
 }
 
 /** 状态栏要显示的条目：一个总数 + 每台主机一个 `名字: 数量`。 */
-export function buildStatusItems(snapshot: Snapshot, tones: Tones): StatusItem[] {
+export function hostTone(tones: Map<string, Tone>, hostId: string, label: string): Tone | null {
+  const byId = tones.get(hostId.toLowerCase())
+  if (byId) return byId
+  const byShort = hostId.startsWith('runtime:') ? tones.get(hostId.slice('runtime:'.length).toLowerCase()) : undefined
+  if (byShort) return byShort
+  return tones.get(label.toLowerCase()) ?? null
+}
+
+export function buildStatusItems(
+  snapshot: Snapshot,
+  tones: Tones,
+  perHost: Map<string, Tone> = new Map()
+): StatusItem[] {
   const items: StatusItem[] = [
     {
       id: 'total',
@@ -353,10 +396,13 @@ export function buildStatusItems(snapshot: Snapshot, tones: Tones): StatusItem[]
       items.push({ id: HOST_ITEM_IDS[index], text: '', visible: false })
       continue
     }
+    const stateTone: Tone =
+      group.attention > 0 ? tones.attention : group.working > 0 ? tones.running : tones.idle
     items.push({
       id: HOST_ITEM_IDS[index],
       text: `${group.label}: ${group.sessions.length}`,
-      tone: group.attention > 0 ? tones.attention : group.working > 0 ? tones.running : tones.idle,
+      // 单独给这台主机指定的颜色优先于按状态取的那一档。
+      tone: hostTone(perHost, group.hostId, group.label) ?? stateTone,
       tooltip: buildTooltip(snapshot, group.hostId),
       visible: true
     })
@@ -380,6 +426,7 @@ function createRuntime(orca: OrcaWorkerApi) {
   let debounce: ReturnType<typeof setTimeout> | null = null
   let aliases = new Map<string, string>()
   let tones: Tones = { ...DEFAULT_TONES }
+  let hostTones = new Map<string, Tone>()
   /** 下一轮要问的工作区：有会话的，加上事件刚点过名的。 */
   let hot = new Set<string>()
   /** 事件点过名、下一轮必须再问一次的工作区。 */
@@ -401,6 +448,7 @@ function createRuntime(orca: OrcaWorkerApi) {
         attention: parseTone(values.toneAttention, DEFAULT_TONES.attention),
         idle: parseTone(values.toneIdle, DEFAULT_TONES.idle)
       }
+      hostTones = parseHostTones(values.hostTones)
       const configured = values.pluginKey
       if (typeof configured === 'string' && configured.trim()) pluginKey = configured.trim()
     } catch (error) {
@@ -475,7 +523,7 @@ function createRuntime(orca: OrcaWorkerApi) {
     slotHosts = slots
 
     // 文案、颜色、悬浮窗一起算指纹：只有真的会变样才发更新。
-    const items = buildStatusItems(next, tones)
+    const items = buildStatusItems(next, tones, hostTones)
     const fingerprint = JSON.stringify(items)
     if (fingerprint === lastStatus) return
     lastStatus = fingerprint
@@ -646,9 +694,9 @@ function createRuntime(orca: OrcaWorkerApi) {
   })
 
   orca.settings.onDidChange(({ key }) => {
-    if (key === 'intervalSeconds' || key === 'hostAliases' || key === 'pluginKey' || key.startsWith('tone')) {
+    if (key === 'intervalSeconds' || key === 'hostAliases' || key === 'pluginKey' || key.startsWith('tone') || key === 'hostTones') {
       void loadSettings().then(schedule)
-      if (key === 'hostAliases' || key.startsWith('tone')) {
+      if (key === 'hostAliases' || key === 'hostTones' || key.startsWith('tone')) {
         lastStatus = ''
         void refresh('显示设置变化')
       }
