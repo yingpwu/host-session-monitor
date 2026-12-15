@@ -207,7 +207,7 @@
       {
         "key": "hostTones",
         "title": "单台主机的颜色",
-        "description": "每行一个「主机=颜色」，例如「本机=橙」「10.10.11.101=绿」。主机写状态栏上显示的名字或主机 ID（local、runtime:<id>、ssh:…）；颜色可写 亮白/绿/橙/红/灰 或 accent/success/warning/danger/neutral。写了的主机固定用这个颜色，不再随会话状态变；留空表示全部按状态取色。",
+        "description": "每行一个「主机=颜色」，例如「本机=橙」「192.168.1.31=绿」。主机写状态栏上显示的名字或主机 ID（local、runtime:<id>、ssh:…）；颜色可写 亮白/绿/橙/红/灰 或 accent/success/warning/danger/neutral。写了的主机固定用这个颜色，不再随会话状态变；留空表示全部按状态取色。",
         "type": "string",
         "multiline": true,
         "default": ""

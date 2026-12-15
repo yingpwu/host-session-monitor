@@ -2,7 +2,7 @@
 //
 // 数据来源全是 Orca 自带的 CLI，两条命令：
 // - `host list --json`：这台 Orca 认得哪些机器（本机、已配对的远程 Orca、SSH 主机），
-//   每台都带现成的选择器（`--environment 10.10.11.101`）。主机清单就照它来。
+//   每台都带现成的选择器（`--environment 192.168.1.31`）。主机清单就照它来。
 // - `agent list --json [--environment <名字>]`：某台机器上的会话，聊天窗和终端 agent 都算，
 //   带状态、标题、所在工作区、会话 id；不带 --environment 就是本机。
 // 逐台问一遍，跨主机、folder 工作区、聊天会话都能覆盖（宿主 API 的 agents.list 只看本机、且只认 worktree）。
@@ -142,7 +142,7 @@ export function parseAliases(raw: unknown): Map<string, string> {
   return aliases
 }
 
-/** `--environment 10.10.11.101` → `10.10.11.101`；拿不到就用环境 uuid 兜底（选择器认 id）。 */
+/** `--environment 192.168.1.31` → `192.168.1.31`；拿不到就用环境 uuid 兜底（选择器认 id）。 */
 export function parseHostScope(answer: CliAnswer): { hostId: string; selector: string }[] {
   const scope = answer.result?.hostScope
   if (!scope) return []

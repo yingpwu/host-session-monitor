@@ -36,7 +36,7 @@ const snapshot: Snapshot = {
           agent: 'claude',
           kind: 'terminal',
           state: 'blocked',
-          workspaceId: 'id:abc::/home/dev/tasks',
+          workspaceId: 'id:abc::/home/user/tasks',
           workspaceName: '回归测试',
           hostId: 'local',
           updatedAt: 8_000
@@ -45,7 +45,7 @@ const snapshot: Snapshot = {
     },
     {
       hostId: 'runtime:abc',
-      label: '10.10.11.101',
+      label: '192.168.1.31',
       online: true,
       working: 1,
       attention: 0,
